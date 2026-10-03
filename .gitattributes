@@ -1,0 +1,3 @@
+# Store and check out text with LF on every platform. Chunk spans are byte
+# offsets, so a checkout that rewrites line endings would shift them.
+* text=auto eol=lf
