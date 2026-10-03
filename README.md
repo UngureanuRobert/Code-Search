@@ -105,6 +105,27 @@ $ uv run mypy             # strict type checking
 $ uv run pre-commit install   # optional: run the checks before every commit
 ```
 
+### Services
+
+```console
+$ docker compose up -d           # PostgreSQL, Qdrant and Redis
+$ uv run alembic upgrade head    # create or update the database schema
+$ uv run codesearch serve         # API on http://127.0.0.1:8000, see /health
+$ uv run pytest -m integration   # tests that talk to the real services
+```
+
+Copy `.env.example` to `.env` first if the defaults need changing.
+
+On a machine that cannot run Docker Desktop (no Hyper-V or WSL 2), `dev/vm`
+describes a VirtualBox machine that runs Docker instead. The services' ports
+are forwarded to localhost, so everything above works unchanged except the
+first command:
+
+```console
+$ cd dev/vm && vagrant up
+$ vagrant ssh -c "cd /workspace && docker compose up -d"
+```
+
 ### Layout
 
 ```

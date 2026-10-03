@@ -5,10 +5,18 @@ description = "Structure-aware search and question answering over git repositori
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.20.0",
+    "fastapi>=0.142.2",
     # 0.26.0 corrupts memory when Point.row/.column are read (see docs/adr/0002).
+    "psycopg[binary]>=3.3.6",
+    "pydantic-settings>=2.15.0",
+    "qdrant-client>=1.19.1",
+    "redis>=8.1.0",
+    "sqlalchemy>=2.1.3",
     "tree-sitter>=0.25.2,!=0.26.0",
     "tree-sitter-python>=0.25.0",
     "typer>=0.27.2",
+    "uvicorn[standard]>=0.54.0",
 ]
 
 [project.scripts]
@@ -17,6 +25,11 @@ codesearch = "codesearch.cli:app"
 [build-system]
 requires = ["uv_build>=0.12.22,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+# numpy 2.5.3 is left out: an antivirus on Windows quarantined one of its
+# DLLs. Any other release works.
+constraint-dependencies = ["numpy!=2.5.3"]
 
 [dependency-groups]
 dev = [
@@ -55,6 +68,7 @@ warn_unreachable = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"
+markers = ["integration: needs the services from compose.yaml to be running"]
 
 [tool.coverage.run]
 source = ["codesearch"]
