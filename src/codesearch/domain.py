@@ -1,0 +1,145 @@
+"""Core value objects.
+
+Pure data: no I/O and no third-party imports, so every other layer can depend
+on this module without pulling anything in.
+
+Everything here describes a single file and is independent of where that file
+lives in a repository. Qualified names are file-local (``Class.method``), and
+relative imports are kept as written. That is what lets a file's analysis be
+cached by the hash of its content and reused when the file is moved.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class Span:
+    """A contiguous region of a source file.
+
+    Bytes are 0-based and half-open ``[start_byte, end_byte)``.
+    Lines are 1-based and inclusive, which is how editors and citations count.
+    """
+
+    start_byte: int
+    end_byte: int
+    start_line: int
+    end_line: int
+
+    @property
+    def line_count(self) -> int:
+        return self.end_line - self.start_line + 1
+
+    def contains(self, other: Span) -> bool:
+        return self.start_byte <= other.start_byte and other.end_byte <= self.end_byte
+
+
+class SymbolKind(StrEnum):
+    CLASS = "class"
+    FUNCTION = "function"
+    METHOD = "method"
+    VARIABLE = "variable"
+
+
+@dataclass(frozen=True, slots=True)
+class Symbol:
+    """A named definition.
+
+    ``qualname`` is not guaranteed unique within a file: ``@overload`` variants,
+    property setters and conditional redefinitions legitimately share one. The
+    pair ``(qualname, span)`` is unique.
+    """
+
+    name: str
+    qualname: str
+    kind: SymbolKind
+    span: Span
+    signature: str
+    docstring: str | None = None
+    parent: str | None = None
+    decorators: tuple[str, ...] = ()
+    bases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Import:
+    """One name brought into scope by an import statement.
+
+    ========================  ========  =====  =====  =====
+    source                    module    name   alias  level
+    ========================  ========  =====  =====  =====
+    ``import a.b``            ``a.b``   None   None   0
+    ``import a.b as c``       ``a.b``   None   ``c``  0
+    ``from a.b import c``     ``a.b``   ``c``  None   0
+    ``from . import x``       ``""``    ``x``  None   1
+    ``from ..p import *``     ``p``     ``*``  None   2
+    ========================  ========  =====  =====  =====
+
+    ``scope`` is the qualname of the enclosing definition, or None at module
+    level. Function-level imports are common (lazy imports, cycle breaking) and
+    bind the name only inside that function.
+    """
+
+    module: str
+    name: str | None
+    alias: str | None
+    level: int
+    line: int
+    scope: str | None = None
+
+    @property
+    def is_star(self) -> bool:
+        return self.name == "*"
+
+    @property
+    def bound_name(self) -> str | None:
+        """The identifier this import binds, or None for a star import."""
+        if self.is_star:
+            return None
+        if self.alias is not None:
+            return self.alias
+        if self.name is not None:
+            return self.name
+        # `import a.b.c` binds only the top-level package `a`.
+        return self.module.partition(".")[0]
+
+
+class ChunkKind(StrEnum):
+    DEFINITION = "definition"
+    """Exactly one complete class or function, plus any comment directly above it."""
+
+    PART = "part"
+    """A slice of a definition that was too large to keep in one chunk."""
+
+    MODULE = "module"
+    """Top-level code outside any definition: imports, constants, script bodies."""
+
+    TEXT = "text"
+    """Produced by the line-based fallback for files without a grammar."""
+
+
+@dataclass(frozen=True, slots=True)
+class Chunk:
+    """A retrieval unit: a run of whole lines.
+
+    ``symbol`` is the qualname of the definition this chunk is (DEFINITION) or
+    belongs to (PART). It is None for MODULE and TEXT chunks.
+    """
+
+    span: Span
+    kind: ChunkKind
+    text: str
+    symbol: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FileAnalysis:
+    """Everything derived from one file's bytes."""
+
+    language: str
+    symbols: tuple[Symbol, ...]
+    imports: tuple[Import, ...]
+    chunks: tuple[Chunk, ...]
+    has_syntax_errors: bool = False
