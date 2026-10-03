@@ -4,10 +4,39 @@ Search and question answering over git repositories that treats code as code:
 it indexes functions, classes and imports rather than windows of text, combines
 exact and semantic search, and cites `file:line` at a pinned commit.
 
-> **Status: early.** The analysis layer below is built and tested. Storage,
-> search, evaluation and the API are planned; see the [roadmap](#roadmap).
-> Nothing in this README describes a feature that does not exist yet without
-> saying so.
+> **Status: in progress.** Indexing, three search modes, their combination with
+> a reranker, and a retrieval benchmark work today. Answers written by an LLM,
+> the reference graph and incremental indexing are planned; see the
+> [roadmap](#roadmap). Nothing in this README describes a feature that does
+> not exist yet without saying so.
+
+## Results so far
+
+`encode/httpx` at tag 0.28.1 (89 files, 1,425 symbols, 1,276 chunks), 75
+questions, from [benchmarks/results/httpx.md](benchmarks/results/httpx.md):
+
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR | ms / query |
+|---|---:|---:|---:|---:|---:|
+| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 4 |
+| keyword (BM25) | 32.0% | 56.0% | 72.0% | 0.427 | 13 |
+| semantic | 40.0% | 80.0% | 82.7% | 0.567 | 92 |
+| hybrid (fusion only) | 62.7% | 82.7% | 93.3% | 0.722 | 108 |
+| hybrid + rerank | 73.3% | 88.0% | 94.7% | 0.801 | 7,793 |
+
+A question counts as answered only if the right function, class or
+documentation line is among the results; the right file is not enough.
+
+What these numbers do and do not show:
+
+- No setting was tuned on these questions: the fusion constant and the pool
+  sizes are the conventional ones.
+- The questions were written alongside the code and have not yet been
+  reviewed by anyone independent. Treat the absolute numbers with care.
+- 75 questions is a small sample: one question is 1.3 points.
+- The models ran on a laptop CPU, which is why reranking takes 7.8 s per query.
+- Weak spots: documentation is chunked by line windows, not by heading, and
+  semantic search finds only half of the documentation answers; fusion alone
+  is worse than semantic search on questions that mention a name.
 
 ## What works today
 
@@ -78,11 +107,11 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 
 | Phase | Scope | State |
 |------:|-------|-------|
-| 0 | Foundation: project, tests, CI, Docker Compose (PostgreSQL, Qdrant, Redis), API skeleton, migrations | partial |
+| 0 | Foundation: project, tests, CI, Docker Compose (PostgreSQL, Qdrant, Redis), API skeleton, migrations | done; CI has not run yet |
 | 1 | Ingestion and parsing: git object reader, symbols, imports, references | done except references |
-| 2 | Chunking and indexing: PostgreSQL schema, chunks with context headers, code-aware tokens, Qdrant (dense + sparse), three search modes | chunking done |
-| 3 | Benchmark: 50-80 questions written for this project, on `encode/httpx`; Recall@K, MRR, exact source hit | planned |
-| 4 | Hybrid search and reranking, measured against phase 3 | planned |
+| 2 | Chunking and indexing: PostgreSQL schema, chunks with context headers, code-aware tokens, Qdrant (dense + sparse), three search modes | done |
+| 3 | Benchmark: 50-80 questions written for this project, on `encode/httpx`; Recall@K, MRR, exact source hit | done; the questions have had no independent review |
+| 4 | Hybrid search and reranking, measured against phase 3 | done |
 | 5 | Answers with validated `file:line` citations | planned |
 | 6 | Reference graph and impact analysis, with a confidence level on every edge | planned |
 | 7 | Incremental indexing, GitHub webhook, background workers | planned |
