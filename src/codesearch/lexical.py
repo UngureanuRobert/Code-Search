@@ -1,0 +1,63 @@
+"""Keyword search for code: tokenization and BM25 weights.
+
+A general-purpose tokenizer treats ``get_user_by_id`` or ``AsyncClient`` as
+one opaque word, so a search for "user" or "client" misses them. Here each
+identifier is indexed whole and also by its parts.
+"""
+
+from __future__ import annotations
+
+import re
+import zlib
+from collections import Counter
+from collections.abc import Iterable
+
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+")
+# HTTPStatusError -> HTTP, Status, Error; parse2xx -> parse, 2, xx
+_PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+# The usual BM25 constants: K1 caps the effect of repetition, B scales the
+# penalty for long documents.
+_K1 = 1.2
+_B = 0.75
+
+
+def tokenize(text: str) -> list[str]:
+    """Lowercase tokens: every identifier whole, plus its camelCase and snake_case parts."""
+    tokens: list[str] = []
+    for word in _WORD.findall(text):
+        whole = word.strip("_").lower()
+        if len(whole) < 2:
+            continue
+        tokens.append(whole)
+        parts = [part.lower() for part in _PART.findall(word)]
+        if len(parts) > 1:
+            tokens.extend(part for part in parts if len(part) > 1)
+    return tokens
+
+
+def _index(token: str) -> int:
+    # Qdrant addresses sparse dimensions by integer. A stable hash avoids
+    # keeping a vocabulary; collisions among 2^32 values are negligible here.
+    return zlib.crc32(token.encode())
+
+
+def document_vector(tokens: Iterable[str], average_length: float) -> tuple[list[int], list[float]]:
+    """BM25 term weights for one document, without the IDF factor.
+
+    Qdrant applies IDF itself at query time (the collection is created with
+    ``Modifier.IDF``), so the rarity of a term always reflects the current index.
+    """
+    counts = Counter(tokens)
+    length = sum(counts.values())
+    norm = _K1 * (1 - _B + _B * length / average_length) if average_length else _K1
+    weights: dict[int, float] = {}
+    for token, count in counts.items():
+        index = _index(token)
+        weights[index] = weights.get(index, 0.0) + count * (_K1 + 1) / (count + norm)
+    return list(weights), list(weights.values())
+
+
+def query_vector(text: str) -> tuple[list[int], list[float]]:
+    indices = sorted({_index(token) for token in tokenize(text)})
+    return indices, [1.0] * len(indices)

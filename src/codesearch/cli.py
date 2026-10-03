@@ -5,14 +5,18 @@ from __future__ import annotations
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, NoReturn
 
 import typer
+import uvicorn
 
 from codesearch.analysis import analyze
 from codesearch.chunking import DEFAULT_CHUNKING, ChunkingConfig
 from codesearch.gitrepo import GitError, GitRepo
 from codesearch.languages import detect_language
+
+if TYPE_CHECKING:
+    from codesearch.search import Searcher
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -114,6 +118,146 @@ def stats(
     megabytes = total_bytes / 1_000_000
     rate = megabytes / elapsed if elapsed > 0 else 0.0
     typer.echo(f"time     {elapsed:.2f}s for {megabytes:.2f} MB ({rate:.1f} MB/s)")
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Address to listen on.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(min=1, max=65535, help="Port to listen on.")] = 8000,
+) -> None:
+    """Run the HTTP API."""
+    uvicorn.run("codesearch.api:app", host=host, port=port)
+
+
+# The commands below import their dependencies when they run. Loading the
+# model libraries takes seconds, and `inspect` or `--help` should not pay for it.
+
+NameOption = Annotated[str, typer.Option("--repo", help="Name the repository is indexed under.")]
+
+
+@app.command()
+def index(repo: RepoArgument, name: NameOption, rev: RevOption = "HEAD") -> None:
+    """Index one commit of a repository so that it can be searched."""
+    from qdrant_client import QdrantClient
+
+    from codesearch import store
+    from codesearch.config import get_settings
+    from codesearch.indexer import index_repository
+    from codesearch.models import LocalEmbedder
+
+    settings = get_settings()
+    typer.echo(f"loading {settings.embedding_model}")
+    try:
+        report = index_repository(
+            repo,
+            rev,
+            name,
+            embedder=LocalEmbedder(settings.embedding_model),
+            engine=store.get_engine(),
+            qdrant=QdrantClient(url=settings.qdrant_url),
+            collection=settings.qdrant_collection,
+            echo=typer.echo,
+        )
+    except GitError as error:
+        _fail(str(error))
+    typer.echo(
+        f"indexed {report.files} files, {report.symbols} symbols, "
+        f"{report.chunks} chunks in {report.seconds:.0f}s"
+    )
+
+
+@app.command()
+def search(
+    query: Annotated[str, typer.Argument(help="A name, or a question in plain words.")],
+    name: NameOption,
+    mode: Annotated[
+        str, typer.Option(help="symbol, keyword, semantic, hybrid or rerank.")
+    ] = "rerank",
+    limit: Annotated[int, typer.Option(min=1, max=50)] = 10,
+) -> None:
+    """Search an indexed repository."""
+    searcher = _open_searcher(name, with_reranker=mode == "rerank")
+    modes = {
+        "symbol": searcher.symbol,
+        "keyword": searcher.keyword,
+        "semantic": searcher.semantic,
+        "hybrid": searcher.hybrid,
+        "rerank": lambda text, limit: searcher.hybrid(text, limit, rerank=True),
+    }
+    if mode not in modes:
+        _fail(f"unknown mode {mode!r}; choose one of {', '.join(modes)}")
+    for hit in modes[mode](query, limit):
+        location = f"{hit.path}:{hit.start_line}-{hit.end_line}"
+        typer.echo(f"{hit.score:8.3f}  {location:<44}  {hit.symbol or '-'}")
+
+
+@app.command("eval")
+def evaluate_benchmark(
+    benchmark: Annotated[Path, typer.Argument(help="TOML file of questions and expected sources.")],
+    name: NameOption,
+    rerank: Annotated[
+        bool, typer.Option(help="Also measure hybrid search with the reranker.")
+    ] = True,
+    output: Annotated[Path | None, typer.Option(help="Write the report to this file.")] = None,
+) -> None:
+    """Measure every search mode against a benchmark."""
+    from codesearch import store
+    from codesearch.evaluation import (
+        Search,
+        evaluate,
+        load_questions,
+        render_report,
+        resolve_targets,
+    )
+
+    questions = load_questions(benchmark)
+    searcher = _open_searcher(name, with_reranker=rerank)
+    with store.get_engine().connect() as connection:
+        snapshot = store.find_snapshot(connection, name)
+        assert snapshot is not None
+        try:
+            targets = {q.id: resolve_targets(connection, snapshot.id, q) for q in questions}
+        except ValueError as error:
+            _fail(f"the benchmark does not match the index: {error}")
+
+    modes: dict[str, Search] = {
+        "symbol": searcher.symbol,
+        "keyword": searcher.keyword,
+        "semantic": searcher.semantic,
+        "hybrid": searcher.hybrid,
+    }
+    if rerank:
+        modes["hybrid + rerank"] = lambda text: searcher.hybrid(text, rerank=True)
+    results = evaluate(questions, targets, modes, echo=typer.echo)
+    report = render_report(f"{name} at {snapshot.commit_sha[:12]}", questions, results)
+    typer.echo("\n" + report)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+
+
+def _open_searcher(repo_name: str, with_reranker: bool) -> Searcher:
+    from qdrant_client import QdrantClient
+
+    from codesearch import store
+    from codesearch.config import get_settings
+    from codesearch.models import LocalEmbedder, LocalReranker
+    from codesearch.search import Searcher
+
+    settings = get_settings()
+    engine = store.get_engine()
+    with engine.connect() as connection:
+        snapshot = store.find_snapshot(connection, repo_name)
+    if snapshot is None:
+        _fail(f"{repo_name!r} is not indexed; run `codesearch index <path> --repo {repo_name}`")
+    return Searcher(
+        engine=engine,
+        qdrant=QdrantClient(url=settings.qdrant_url),
+        collection=settings.qdrant_collection,
+        snapshot_id=snapshot.id,
+        embedder=LocalEmbedder(snapshot.embedding_model),
+        reranker=LocalReranker(settings.reranker_model) if with_reranker else None,
+    )
 
 
 def _breakdown(counter: Counter[str]) -> str:

@@ -1,0 +1,128 @@
+"""Tests for the parts of search and evaluation that need no running service."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from codesearch.evaluation import Target, evaluate, first_hit_rank, is_hit, load_questions
+from codesearch.indexer import module_name, searchable_text
+from codesearch.lexical import document_vector, query_vector, tokenize
+from codesearch.search import Hit, classify, code_names, fuse
+
+
+def hit(
+    chunk_id: str, path: str = "a.py", lines: tuple[int, int] = (1, 9), symbol: str | None = None
+) -> Hit:
+    return Hit(chunk_id, path, lines[0], lines[1], "definition", symbol, 1.0)
+
+
+def test_identifiers_are_indexed_whole_and_by_their_parts() -> None:
+    assert tokenize("AsyncClient") == ["asyncclient", "async", "client"]
+    assert tokenize("get_user_by_id") == ["get_user_by_id", "get", "user", "by", "id"]
+    assert tokenize("HTTPStatusError") == ["httpstatuserror", "http", "status", "error"]
+    assert tokenize("_private x = 1") == ["private"]
+
+
+def test_a_query_shares_dimensions_with_documents_that_contain_its_words() -> None:
+    document, _ = document_vector(tokenize("def send_request(client): ..."), average_length=5)
+    query, weights = query_vector("send request")
+
+    assert set(query) <= set(document)
+    assert weights == [1.0, 1.0]
+    assert query_vector("!!") == ([], [])
+
+
+def test_repeating_a_term_helps_less_each_time_and_long_documents_are_penalized() -> None:
+    def weight(count: int, padding: int) -> float:
+        tokens = ["alpha"] * count + [f"filler{n}" for n in range(padding)]
+        indices, values = document_vector(tokens, average_length=10)
+        return dict(zip(indices, values, strict=True))[query_vector("alpha")[0][0]]
+
+    assert weight(1, 9) < weight(2, 8) < weight(4, 6)
+    assert weight(2, 8) - weight(1, 9) > weight(4, 6) - weight(3, 7)
+    assert weight(1, 9) > weight(1, 99)
+
+
+@pytest.mark.parametrize(
+    ("query", "kind"),
+    [
+        ("AsyncClient", "name"),
+        ("httpx.get", "name"),
+        ("_send_single_request", "name"),
+        ("How does DigestAuth build the header?", "mixed"),
+        ("what does raise_for_status do", "mixed"),
+        ("how does the Client pick a transport", "mixed"),
+        ("follow redirects automatically", "text"),
+        ("How do I use HTTP proxies", "text"),
+    ],
+)
+def test_queries_are_classified_by_whether_they_name_code(query: str, kind: str) -> None:
+    assert classify(query) == kind
+
+
+def test_code_names_are_picked_out_of_a_sentence() -> None:
+    assert code_names("How does DigestAuth call _build_auth_header on the Response?") == [
+        "DigestAuth",
+        "_build_auth_header",
+        "Response",
+    ]
+    assert code_names("Timeouts in `connect` and HTTP calls") == ["connect"]
+
+
+def test_fusion_rewards_agreement_between_lists() -> None:
+    fused = fuse([[hit("a"), hit("b"), hit("c")], [hit("c"), hit("b")], [hit("b")]])
+
+    # b is never first, but it is near the top of all three lists.
+    assert [result.chunk_id for result in fused] == ["b", "c", "a"]
+    assert fused[0].score > fused[1].score > fused[2].score
+
+
+def test_a_hit_must_be_the_right_definition_not_just_the_right_file() -> None:
+    target = Target("pkg/a.py", 10, 20, "Klass.method")
+
+    assert is_hit(hit("1", "pkg/a.py", (10, 20), "Klass.method"), target)
+    assert is_hit(hit("2", "pkg/a.py", (14, 20), "Klass.method"), target)  # a part of it
+    assert is_hit(hit("3", "pkg/a.py", (5, 40), "Klass"), target)  # a chunk holding all of it
+    assert not is_hit(hit("4", "pkg/a.py", (21, 30), "Klass.other"), target)
+    assert not is_hit(hit("5", "pkg/b.py", (10, 20), "Klass.method"), target)
+    assert is_hit(hit("6", "docs/x.md", (1, 30)), Target("docs/x.md", 12, 12))
+    assert not is_hit(hit("7", "docs/x.md", (13, 30)), Target("docs/x.md", 12, 12))
+
+
+def test_metrics_are_computed_from_the_rank_of_the_first_hit(tmp_path: Path) -> None:
+    benchmark = tmp_path / "bench.toml"
+    benchmark.write_text(
+        "question = [\n"
+        '  { id = "q1", category = "x", text = "one", expect = ["a.py::f"] },\n'
+        '  { id = "q2", category = "x", text = "two", expect = ["a.py::g"] },\n'
+        '  { id = "q3", category = "y", text = "three", expect = ["a.py::h"] },\n'
+        "]\n"
+    )
+    questions = load_questions(benchmark)
+    targets = {
+        "q1": [Target("a.py", 1, 2, "f")],
+        "q2": [Target("a.py", 3, 4, "g")],
+        "q3": [Target("a.py", 5, 6, "h")],
+    }
+    answers = {
+        "one": [hit("1", symbol="f")],  # rank 1
+        "two": [hit("9", lines=(50, 60), symbol="zzz"), hit("2", symbol="g")],  # rank 2
+        "three": [hit("9", lines=(50, 60), symbol="zzz")],  # never
+    }
+    result = evaluate(questions, targets, {"fake": lambda text: answers[text]})["fake"]
+
+    assert first_hit_rank(answers["two"], targets["q2"]) == 2
+    assert result.recall[1] == pytest.approx(1 / 3)
+    assert result.recall[5] == pytest.approx(2 / 3)
+    assert result.mrr == pytest.approx((1 + 1 / 2) / 3)
+    assert result.recall_by_category == {"x": 1.0, "y": 0.0}
+
+
+def test_module_names_and_searchable_text() -> None:
+    assert module_name("httpx/_client.py") == "httpx._client"
+    assert module_name("httpx/__init__.py") == "httpx"
+    assert searchable_text("a/b.py", "K.m", "return 1\n", "def m(self)") == (
+        "path: a/b.py\nsymbol: K.m\ndef m(self)\nreturn 1\n"
+    )

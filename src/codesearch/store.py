@@ -1,0 +1,159 @@
+"""PostgreSQL access: the source of truth for snapshots, files, symbols and chunks."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any
+
+from sqlalchemy import Connection, Engine, create_engine, text
+
+from codesearch.config import get_settings
+
+Row = Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    id: int
+    repo: str
+    commit_sha: str
+    embedding_model: str
+
+
+@lru_cache
+def get_engine() -> Engine:
+    return create_engine(get_settings().database_url)
+
+
+def find_snapshot(connection: Connection, repo: str) -> Snapshot | None:
+    """The most recently indexed snapshot of ``repo``."""
+    row = connection.execute(
+        text(
+            "SELECT id, repo, commit_sha, embedding_model FROM snapshots "
+            "WHERE repo = :repo ORDER BY created_at DESC, id DESC LIMIT 1"
+        ),
+        {"repo": repo},
+    ).first()
+    return Snapshot(*row) if row else None
+
+
+def create_snapshot(connection: Connection, repo: str, commit_sha: str, model: str) -> int:
+    """Start a snapshot, replacing an earlier index of the same commit."""
+    connection.execute(
+        text("DELETE FROM snapshots WHERE repo = :repo AND commit_sha = :commit"),
+        {"repo": repo, "commit": commit_sha},
+    )
+    return int(
+        connection.execute(
+            text(
+                "INSERT INTO snapshots (repo, commit_sha, embedding_model) "
+                "VALUES (:repo, :commit, :model) RETURNING id"
+            ),
+            {"repo": repo, "commit": commit_sha, "model": model},
+        ).scalar_one()
+    )
+
+
+def add_rows(connection: Connection, table: str, rows: Sequence[Row]) -> None:
+    """Insert ``rows`` into one of the index tables. Column names come from the row keys."""
+    if table not in ("files", "symbols", "chunks"):
+        raise ValueError(f"unknown table: {table}")
+    if not rows:
+        return
+    columns = list(rows[0])
+    statement = text(
+        f"INSERT INTO {table} ({', '.join(columns)}) "
+        f"VALUES ({', '.join(':' + column for column in columns)})"
+    )
+    connection.execute(statement, list(rows))
+
+
+# Each matching symbol is mapped to the chunk that holds its first line, which
+# is what a search result points at. The score has three tiers:
+#   1.0  the query is the symbol's dotted name, or its tail (`Client.get`)
+#   0.8  the last component matches the name exactly (0.7 ignoring case)
+#   <0.6 the name is merely similar, which is how typos are forgiven
+# `right(...) = '.' || ...` is used instead of LIKE because `_` is a LIKE wildcard
+# and nearly every Python name contains one.
+_SYMBOL_SEARCH = text(
+    """
+    SELECT c.id::text AS chunk_id, c.path, c.start_line, c.end_line,
+           c.kind, c.symbol, s.qualname AS matched,
+           CASE
+             WHEN s.fullname = q.dotted
+               OR right(s.fullname, length(q.dotted) + 1) = '.' || q.dotted THEN 1.0
+             WHEN s.name = q.name THEN 0.8
+             WHEN lower(s.name) = lower(q.name) THEN 0.7
+             ELSE 0.6 * similarity(s.name, q.name)
+           END AS score
+    FROM symbols s
+    JOIN chunks c
+      ON c.snapshot_id = s.snapshot_id AND c.path = s.path
+     AND c.start_line <= s.start_line AND c.end_line >= s.start_line
+    CROSS JOIN (SELECT CAST(:full AS text) AS dotted, CAST(:name AS text) AS name) q
+    WHERE s.snapshot_id = :snapshot
+      AND (lower(s.name) = lower(q.name) OR s.name % q.name
+           OR s.fullname = q.dotted
+           OR right(s.fullname, length(q.dotted) + 1) = '.' || q.dotted)
+    ORDER BY score DESC,
+             (s.path LIKE 'tests/%'),
+             CASE s.kind WHEN 'class' THEN 0 WHEN 'function' THEN 1 WHEN 'method' THEN 2 ELSE 3 END,
+             length(s.qualname), s.path, s.start_line
+    LIMIT :limit
+    """
+)
+
+
+def search_symbols(connection: Connection, snapshot_id: int, query: str, limit: int) -> list[Row]:
+    """Find definitions by exact, dotted or misspelled name; best match first."""
+    name = query.rpartition(".")[2]
+    result = connection.execute(
+        _SYMBOL_SEARCH, {"snapshot": snapshot_id, "full": query, "name": name, "limit": limit}
+    )
+    return [row._asdict() for row in result]
+
+
+def fetch_chunks(connection: Connection, chunk_ids: Sequence[str]) -> dict[str, Row]:
+    if not chunk_ids:
+        return {}
+    result = connection.execute(
+        text(
+            "SELECT id::text AS chunk_id, path, start_line, end_line, kind, symbol, text "
+            "FROM chunks WHERE id = ANY(CAST(:ids AS uuid[]))"
+        ),
+        {"ids": list(chunk_ids)},
+    )
+    return {row.chunk_id: row._asdict() for row in result}
+
+
+def find_symbol_span(
+    connection: Connection, snapshot_id: int, path: str, qualname: str
+) -> tuple[int, int] | None:
+    """Line range of a definition, or None if the snapshot has no such symbol."""
+    row = connection.execute(
+        text(
+            "SELECT start_line, end_line FROM symbols "
+            "WHERE snapshot_id = :snapshot AND path = :path AND qualname = :qualname "
+            "ORDER BY (kind = 'variable'), start_line LIMIT 1"
+        ),
+        {"snapshot": snapshot_id, "path": path, "qualname": qualname},
+    ).first()
+    return (row.start_line, row.end_line) if row else None
+
+
+def find_text_line(connection: Connection, snapshot_id: int, path: str, needle: str) -> int | None:
+    """The line of ``path`` on which ``needle`` first appears."""
+    result = connection.execute(
+        text(
+            "SELECT start_line, text FROM chunks "
+            "WHERE snapshot_id = :snapshot AND path = :path ORDER BY start_line"
+        ),
+        {"snapshot": snapshot_id, "path": path},
+    )
+    for row in result:
+        for offset, line in enumerate(row.text.splitlines()):
+            if needle in line:
+                return int(row.start_line) + offset
+    return None
