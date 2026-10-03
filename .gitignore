@@ -22,6 +22,9 @@ htmlcov/
 .env.*
 !.env.example
 
+# Development VM state (see dev/vm)
+.vagrant/
+
 # Editors and OS
 .vscode/
 .idea/
