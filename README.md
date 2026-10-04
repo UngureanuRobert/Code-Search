@@ -12,79 +12,48 @@ exact and semantic search, and cites `file:line` at a pinned commit.
 
 ## Results so far
 
-`encode/httpx` at tag 0.28.1 (89 files, 1,425 symbols, 1,276 chunks), 75
-questions, from [benchmarks/results/httpx.md](benchmarks/results/httpx.md):
+`encode/httpx` at tag 0.28.1 (89 files, 1,425 symbols, 1,512 chunks). A
+question counts as answered only if the right function, class or
+documentation section is among the results; the right file is not enough.
+
+Main set, 75 questions ([report](benchmarks/results/httpx.md)):
 
 | Mode | Recall@1 | Recall@5 | Recall@10 | MRR | ms / query |
 |---|---:|---:|---:|---:|---:|
-| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 4 |
-| keyword (BM25) | 32.0% | 56.0% | 72.0% | 0.427 | 13 |
-| semantic | 40.0% | 80.0% | 82.7% | 0.567 | 92 |
-| hybrid (fusion only) | 62.7% | 82.7% | 93.3% | 0.722 | 108 |
-| hybrid + rerank | 73.3% | 88.0% | 94.7% | 0.801 | 7,793 |
+| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 5 |
+| keyword (BM25) | 29.3% | 53.3% | 64.0% | 0.391 | 16 |
+| semantic | 46.7% | 81.3% | 88.0% | 0.609 | 112 |
+| hybrid (fusion only) | 65.3% | 85.3% | 97.3% | 0.747 | 129 |
+| hybrid + rerank | 77.3% | 90.7% | 97.3% | 0.837 | 6,943 |
 
-A question counts as answered only if the right function, class or
-documentation line is among the results; the right file is not enough.
+Held-out set, 34 questions ([report](benchmarks/results/httpx-holdout.md)):
 
-What these numbers do and do not show:
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
+|---|---:|---:|---:|---:|
+| hybrid (fusion only) | 70.6% | 91.2% | 97.1% | 0.790 |
+| hybrid + rerank | 79.4% | 94.1% | 97.1% | 0.860 |
 
-- No setting was tuned on these questions: the fusion constant and the pool
+How to read these numbers:
+
+- **The main set has been looked at; the held-out set has not.** The first
+  run on the main set (hybrid + rerank: 73.3% / 94.7% / MRR 0.801) showed two
+  weak categories, which led to two changes: documents are now split at their
+  headings, and lookalike name matches only count when the query is a single
+  name. The held-out questions were written before those changes were
+  measured and were run once, afterwards. They agree with the main set, which
+  is the evidence that the changes are real improvements and not a fit to the
+  first 75 questions.
+- No numeric setting was tuned on either set: the fusion constant and the pool
   sizes are the conventional ones.
-- The questions were written alongside the code and have not yet been
-  reviewed by anyone independent. Treat the absolute numbers with care.
-- 75 questions is a small sample: one question is 1.3 points.
-- The models ran on a laptop CPU, which is why reranking takes 7.8 s per query.
-- Weak spots: documentation is chunked by line windows, not by heading, and
-  semantic search finds only half of the documentation answers; fusion alone
-  is worse than semantic search on questions that mention a name.
-
-## What works today
-
-Given a commit of a local repository, codesearch reads files straight from the
-git object database and, for each Python file, extracts:
-
-- **symbols**: classes, functions, methods and module/class-level variables,
-  with qualified name, exact span, signature, docstring, decorators and bases;
-- **imports**: every imported name, including relative and function-local ones;
-- **chunks**: retrieval units cut along the syntax tree, so that a chunk is one
-  whole definition wherever it fits a size budget.
-
-Files that do not parse still yield whatever surrounds the error. Files in
-other languages are chunked by lines for now.
-
-Run on this repository's own source (output shortened):
-
-```console
-$ codesearch inspect . src/codesearch/gitrepo.py
-src/codesearch/gitrepo.py @ ad2ca7d0b17c  blob 176d29fc2081  language python
-
-Symbols (20)
-        28-29  class     GitError  |  class GitError(RuntimeError)
-        42-96  class     GitRepo  |  class GitRepo
-        51-60  method    GitRepo.resolve  |  def resolve(self, rev: str = "HEAD") -> str
-        ...
-Imports (8)
-           19  dataclass <- dataclasses:dataclass
-        ...
-Chunks (16)
-         1-25  module      -
-        28-29  definition  GitError
-        32-39  definition  TreeEntry
-        42-42  part        GitRepo
-        43-49  definition  GitRepo.__init__
-        51-60  definition  GitRepo.resolve
-        ...
-
-$ codesearch stats .
-files    10 analyzed, 1 without a grammar, 0 with syntax errors
-symbols  159  (class 20, function 22, method 45, variable 72)
-chunks   92  (definition 74, module 11, part 7)
-```
-
-The `42-42 part GitRepo` line is a known weak spot: a class too large for one
-chunk, whose body starts with a method, leaves its `class` line alone.
-[ADR 4](docs/adr/0004-chunk-along-the-syntax-tree.md) has the numbers and the
-options; it will be settled by the retrieval benchmark.
+- Keyword search on its own got worse with the heading-based split (72.0% to
+  64.0% Recall@10): prose sections now compete with code for plain-word
+  queries. The combined modes improved anyway.
+- Both sets were written alongside the code and have not yet been reviewed
+  by anyone independent. Treat the absolute numbers with care.
+- The samples are small: one question is 1.3 points in the main set and 2.9
+  in the held-out set.
+- The models ran on a laptop CPU, which is why reranking takes about 7 s per
+  query.
 
 ## Design
 
@@ -112,7 +81,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 2 | Chunking and indexing: PostgreSQL schema, chunks with context headers, code-aware tokens, Qdrant (dense + sparse), three search modes | done |
 | 3 | Benchmark: 50-80 questions written for this project, on `encode/httpx`; Recall@K, MRR, exact source hit | done; the questions have had no independent review |
 | 4 | Hybrid search and reranking, measured against phase 3 | done |
-| 5 | Answers with validated `file:line` citations | planned |
+| 5 | Answers with validated `file:line` citations | written and unit-tested; not yet run against the API |
 | 6 | Reference graph and impact analysis, with a confidence level on every edge | planned |
 | 7 | Incremental indexing, GitHub webhook, background workers | planned |
 | 8 | History: commits, pull requests and issues linked to files and symbols | planned |

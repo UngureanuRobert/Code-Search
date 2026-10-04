@@ -1,0 +1,47 @@
+# Held-out questions for encode/httpx at tag 0.28.1.
+#
+# Same format and scoring as httpx.toml. These were written after the first
+# benchmark had been run, without looking at which questions it got wrong, and
+# were run once, after the changes that the first results prompted. They are
+# the check that those changes did not just fit the first set of questions.
+
+question = [
+  { id = "h-name-01", category = "name", text = "BasicAuth", expect = ["httpx/_auth.py::BasicAuth"] },
+  { id = "h-name-02", category = "name", text = "WSGITransport", expect = ["httpx/_transports/wsgi.py::WSGITransport"] },
+  { id = "h-name-03", category = "name", text = "Cookies", expect = ["httpx/_models.py::Cookies"] },
+  { id = "h-name-04", category = "name", text = "Proxy", expect = ["httpx/_config.py::Proxy"] },
+  { id = "h-name-05", category = "name", text = "BrotliDecoder", expect = ["httpx/_decoders.py::BrotliDecoder"] },
+
+  { id = "h-hard-01", category = "hard-name", text = "httpx.post", expect = ["httpx/_api.py::post"] },
+  { id = "h-hard-02", category = "hard-name", text = "Response.json", expect = ["httpx/_models.py::Response.json"] },
+  { id = "h-hard-03", category = "hard-name", text = "ASGITransprt", expect = ["httpx/_transports/asgi.py::ASGITransport"] },
+  { id = "h-hard-04", category = "hard-name", text = "Headers", expect = ["httpx/_models.py::Headers"] },
+  { id = "h-hard-05", category = "hard-name", text = "httpx.Timeout", expect = ["httpx/_config.py::Timeout"] },
+  { id = "h-hard-06", category = "hard-name", text = "encode_jsn", expect = ["httpx/_content.py::encode_json"] },
+  { id = "h-hard-07", category = "hard-name", text = "stream", expect = ["httpx/_api.py::stream", "httpx/_client.py::Client.stream"] },
+
+  { id = "h-mixed-01", category = "question-with-name", text = "What does get_environment_proxies do when NO_PROXY is set?", expect = ["httpx/_utils.py::get_environment_proxies"] },
+  { id = "h-mixed-02", category = "question-with-name", text = "How does extract_cookies read the cookies of a response?", expect = ["httpx/_models.py::Cookies.extract_cookies"] },
+  { id = "h-mixed-03", category = "question-with-name", text = "What does _redirect_url do with a relative Location header?", expect = ["httpx/_client.py::BaseClient._redirect_url"] },
+  { id = "h-mixed-04", category = "question-with-name", text = "How does NetRCAuth find the credentials for a host?", expect = ["httpx/_auth.py::NetRCAuth.auth_flow", "httpx/_auth.py::NetRCAuth"] },
+  { id = "h-mixed-05", category = "question-with-name", text = "What does MultiDecoder do when a response has several content encodings?", expect = ["httpx/_decoders.py::MultiDecoder", "httpx/_decoders.py::MultiDecoder.decode"] },
+  { id = "h-mixed-06", category = "question-with-name", text = "How does WSGITransport build the environ dictionary?", expect = ["httpx/_transports/wsgi.py::WSGITransport.handle_request"] },
+
+  { id = "h-text-01", category = "text", text = "tell whether a redirect only upgrades the same address from insecure to secure", expect = ["httpx/_client.py::_is_https_redirect"] },
+  { id = "h-text-02", category = "text", text = "check that two addresses share scheme, host and port", expect = ["httpx/_client.py::_same_origin"] },
+  { id = "h-text-03", category = "text", text = "decide whether the request body is sent again after a redirect", expect = ["httpx/_client.py::BaseClient._redirect_stream"] },
+  { id = "h-text-04", category = "text", text = "encode form fields as a url encoded body", expect = ["httpx/_content.py::encode_urlencoded_data"] },
+  { id = "h-text-05", category = "text", text = "turn bytes into text a piece at a time", expect = ["httpx/_decoders.py::TextDecoder", "httpx/_decoders.py::TextDecoder.decode"] },
+  { id = "h-text-06", category = "text", text = "read the pagination links out of a response header", expect = ["httpx/_models.py::_parse_header_links", "httpx/_models.py::Response.links"] },
+  { id = "h-text-07", category = "text", text = "convert an international domain name to its ascii form", expect = ["httpx/_urlparse.py::encode_host"] },
+  { id = "h-text-08", category = "text", text = "print the response in the terminal with syntax highlighting", expect = ["httpx/_main.py::print_response"] },
+  { id = "h-text-09", category = "text", text = "find out how big a file object is without reading it", expect = ["httpx/_utils.py::peek_filelike_length"] },
+  { id = "h-text-10", category = "text", text = "return canned responses in tests instead of using the network", expect = ["httpx/_transports/mock.py::MockTransport", "httpx/_transports/mock.py::MockTransport.handle_request"] },
+
+  { id = "h-docs-01", category = "docs", text = "how to send form encoded data", expect = ["docs/quickstart.md### Sending Form Encoded Data"] },
+  { id = "h-docs-02", category = "docs", text = "how to log in with digest authentication", expect = ["docs/advanced/authentication.md### Digest authentication"] },
+  { id = "h-docs-03", category = "docs", text = "how to route only one domain through a different transport", expect = ["docs/advanced/transports.md### Mounting transports"] },
+  { id = "h-docs-04", category = "docs", text = "how to check which http version a response used", expect = ["docs/http2.md### Inspecting the HTTP version"] },
+  { id = "h-docs-05", category = "docs", text = "how to let it guess the text encoding of a response", expect = ["docs/advanced/text-encodings.md### Using auto-detection"] },
+  { id = "h-docs-06", category = "docs", text = "how to show a progress bar while downloading", expect = ["docs/advanced/clients.md### Monitoring download progress"] },
+]
