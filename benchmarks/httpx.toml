@@ -18,6 +18,17 @@
 #   text                plain words, with no name from the code
 #   docs                the answer is in the documentation, not in the code
 
+# Label audit, 2026-10-04. Every expected source was checked against the code.
+# - Added correct answers that had been left out: every definition with the
+#   exact name for a bare ambiguous name (hard-11, hard-16); a second place
+#   that implements or documents the same thing (text-08, text-10, text-16,
+#   text-20, text-23, docs-01, docs-06, docs-07, docs-09).
+# - Reworded three questions that repeated the words of the function name they
+#   were looking for (text-02, text-07, text-19), which made them too easy.
+# - Left strict on purpose: for a "text" question the answer is the code that
+#   implements the behaviour. A documentation page or a test about it is a miss.
+# Numbers from before the audit are not comparable with numbers after it.
+
 question = [
   { id = "name-01", category = "name", text = "AsyncClient", expect = ["httpx/_client.py::AsyncClient"] },
   { id = "name-02", category = "name", text = "DigestAuth", expect = ["httpx/_auth.py::DigestAuth"] },
@@ -42,12 +53,12 @@ question = [
   { id = "hard-08", category = "hard-name", text = "URL", expect = ["httpx/_urls.py::URL"] },
   { id = "hard-09", category = "hard-name", text = "codes", expect = ["httpx/_status_codes.py::codes"] },
   { id = "hard-10", category = "hard-name", text = "quote", expect = ["httpx/_urlparse.py::quote"] },
-  { id = "hard-11", category = "hard-name", text = "request", expect = ["httpx/_api.py::request", "httpx/_client.py::Client.request"] },
+  { id = "hard-11", category = "hard-name", text = "request", expect = ["httpx/_api.py::request", "httpx/_client.py::Client.request", "httpx/_client.py::AsyncClient.request", "httpx/_exceptions.py::HTTPError.request", "httpx/_models.py::Response.request"] },
   { id = "hard-12", category = "hard-name", text = "USE_CLIENT_DEFAULT", expect = ["httpx/_client.py::USE_CLIENT_DEFAULT"] },
   { id = "hard-13", category = "hard-name", text = "_send_handling_redirects", expect = ["httpx/_client.py::Client._send_handling_redirects", "httpx/_client.py::AsyncClient._send_handling_redirects"] },
   { id = "hard-14", category = "hard-name", text = "httpx.HTTPStatusError", expect = ["httpx/_exceptions.py::HTTPStatusError"] },
   { id = "hard-15", category = "hard-name", text = "Timout", expect = ["httpx/_config.py::Timeout"] },
-  { id = "hard-16", category = "hard-name", text = "get", expect = ["httpx/_api.py::get", "httpx/_client.py::Client.get"] },
+  { id = "hard-16", category = "hard-name", text = "get", expect = ["httpx/_api.py::get", "httpx/_client.py::Client.get", "httpx/_client.py::AsyncClient.get", "httpx/_models.py::Headers.get", "httpx/_models.py::Cookies.get", "httpx/_urls.py::QueryParams.get"] },
 
   { id = "mixed-01", category = "question-with-name", text = "What does raise_for_status do when the response is a 404?", expect = ["httpx/_models.py::Response.raise_for_status"] },
   { id = "mixed-02", category = "question-with-name", text = "How does DigestAuth build the Authorization header?", expect = ["httpx/_auth.py::DigestAuth._build_auth_header"] },
@@ -62,40 +73,40 @@ question = [
   { id = "mixed-11", category = "question-with-name", text = "How does LineDecoder split text into lines?", expect = ["httpx/_decoders.py::LineDecoder.decode", "httpx/_decoders.py::LineDecoder"] },
 
   { id = "text-01", category = "text", text = "follow redirects automatically and stop after too many", expect = ["httpx/_client.py::Client._send_handling_redirects", "httpx/_client.py::AsyncClient._send_handling_redirects"] },
-  { id = "text-02", category = "text", text = "build the request for the next redirect hop", expect = ["httpx/_client.py::BaseClient._build_redirect_request"] },
+  { id = "text-02", category = "text", text = "create what is sent to the new location after the server answers with a 302", expect = ["httpx/_client.py::BaseClient._build_redirect_request"] },
   { id = "text-03", category = "text", text = "change a post into a get when the server answers with see other", expect = ["httpx/_client.py::BaseClient._redirect_method"] },
   { id = "text-04", category = "text", text = "drop the authorization header when redirected to a different host", expect = ["httpx/_client.py::BaseClient._redirect_headers"] },
   { id = "text-05", category = "text", text = "read proxy settings from environment variables", expect = ["httpx/_utils.py::get_environment_proxies"] },
   { id = "text-06", category = "text", text = "decompress a gzip response body", expect = ["httpx/_decoders.py::GZipDecoder", "httpx/_decoders.py::GZipDecoder.decode"] },
-  { id = "text-07", category = "text", text = "guess the content type of an uploaded file from its filename", expect = ["httpx/_multipart.py::_guess_content_type"] },
-  { id = "text-08", category = "text", text = "find the character set declared in the content type header", expect = ["httpx/_models.py::_parse_content_type_charset"] },
+  { id = "text-07", category = "text", text = "pick the media type of an uploaded file by looking at its name", expect = ["httpx/_multipart.py::_guess_content_type"] },
+  { id = "text-08", category = "text", text = "find the character set declared in the content type header", expect = ["httpx/_models.py::_parse_content_type_charset", "httpx/_models.py::Response.charset_encoding"] },
   { id = "text-09", category = "text", text = "hide passwords and tokens when printing headers", expect = ["httpx/_models.py::_obfuscate_sensitive_headers"] },
-  { id = "text-10", category = "text", text = "translate errors from the lower level http library into this library's own exceptions", expect = ["httpx/_transports/default.py::map_httpcore_exceptions"] },
+  { id = "text-10", category = "text", text = "translate errors from the lower level http library into this library's own exceptions", expect = ["httpx/_transports/default.py::map_httpcore_exceptions", "httpx/_transports/default.py::_load_httpcore_exceptions"] },
   { id = "text-11", category = "text", text = "compute the hashed response to an authentication challenge", expect = ["httpx/_auth.py::DigestAuth._build_auth_header"] },
   { id = "text-12", category = "text", text = "load credentials from the netrc file", expect = ["httpx/_auth.py::NetRCAuth", "httpx/_auth.py::NetRCAuth.__init__", "httpx/_auth.py::NetRCAuth.auth_flow"] },
   { id = "text-13", category = "text", text = "combine cookies set on the client with cookies passed to one request", expect = ["httpx/_client.py::BaseClient._merge_cookies"] },
   { id = "text-14", category = "text", text = "join a relative address onto the base address of the client", expect = ["httpx/_client.py::BaseClient._merge_url"] },
   { id = "text-15", category = "text", text = "serialize a python dictionary as a json request body", expect = ["httpx/_content.py::encode_json"] },
-  { id = "text-16", category = "text", text = "split a streamed response into lines", expect = ["httpx/_decoders.py::LineDecoder", "httpx/_decoders.py::LineDecoder.decode", "httpx/_models.py::Response.iter_lines"] },
+  { id = "text-16", category = "text", text = "split a streamed response into lines", expect = ["httpx/_decoders.py::LineDecoder", "httpx/_decoders.py::LineDecoder.decode", "httpx/_models.py::Response.iter_lines", "httpx/_models.py::Response.aiter_lines"] },
   { id = "text-17", category = "text", text = "call a python web application directly without opening a network socket", expect = ["httpx/_transports/asgi.py::ASGITransport", "httpx/_transports/asgi.py::ASGITransport.handle_async_request", "httpx/_transports/wsgi.py::WSGITransport", "httpx/_transports/wsgi.py::WSGITransport.handle_request"] },
   { id = "text-18", category = "text", text = "check whether a hostname is an ip address", expect = ["httpx/_utils.py::is_ipv4_hostname", "httpx/_utils.py::is_ipv6_hostname"] },
-  { id = "text-19", category = "text", text = "percent encode unsafe characters in a url", expect = ["httpx/_urlparse.py::quote", "httpx/_urlparse.py::percent_encoded"] },
-  { id = "text-20", category = "text", text = "how long did the request take", expect = ["httpx/_models.py::Response.elapsed"] },
+  { id = "text-19", category = "text", text = "escape the characters that are not allowed in a web address", expect = ["httpx/_urlparse.py::quote", "httpx/_urlparse.py::percent_encoded"] },
+  { id = "text-20", category = "text", text = "how long did the request take", expect = ["httpx/_models.py::Response.elapsed", "httpx/_client.py::BoundSyncStream", "httpx/_client.py::BoundSyncStream.close", "httpx/_client.py::BoundAsyncStream", "httpx/_client.py::BoundAsyncStream.aclose"] },
   { id = "text-21", category = "text", text = "throw an exception for client and server error responses", expect = ["httpx/_models.py::Response.raise_for_status"] },
   { id = "text-22", category = "text", text = "limit the number of pooled connections and how long they are kept alive", expect = ["httpx/_config.py::Limits", "httpx/_config.py::Limits.__init__"] },
-  { id = "text-23", category = "text", text = "entry point of the command line tool", expect = ["httpx/_main.py::main"] },
+  { id = "text-23", category = "text", text = "entry point of the command line tool", expect = ["httpx/_main.py::main", "httpx/__init__.py::main"] },
   { id = "text-24", category = "text", text = "remember cookies sent by the server for later requests", expect = ["httpx/_models.py::Cookies.extract_cookies"] },
   { id = "text-25", category = "text", text = "generate a random boundary for multipart form data", expect = ["httpx/_multipart.py::MultipartStream", "httpx/_multipart.py::MultipartStream.__init__"] },
   { id = "text-26", category = "text", text = "use a different time limit for connecting than for reading", expect = ["httpx/_config.py::Timeout", "httpx/_config.py::Timeout.__init__"] },
 
-  { id = "docs-01", category = "docs", text = "how do I turn timeouts off completely", expect = ["docs/advanced/timeouts.md#Setting and disabling timeouts"] },
+  { id = "docs-01", category = "docs", text = "how do I turn timeouts off completely", expect = ["docs/advanced/timeouts.md#Setting and disabling timeouts", "docs/quickstart.md### Timeouts"] },
   { id = "docs-02", category = "docs", text = "how to use a proxy that needs a username and password", expect = ["docs/advanced/proxies.md### Authentication"] },
   { id = "docs-03", category = "docs", text = "does it support socks proxies", expect = ["docs/advanced/proxies.md### SOCKS"] },
   { id = "docs-04", category = "docs", text = "how to enable http2", expect = ["docs/http2.md### Enabling HTTP/2"] },
   { id = "docs-05", category = "docs", text = "which async libraries can I use it with", expect = ["docs/async.md### Supported async environments"] },
-  { id = "docs-06", category = "docs", text = "how to upload a file in a multipart form", expect = ["docs/quickstart.md### Sending Multipart File Uploads"] },
-  { id = "docs-07", category = "docs", text = "how are redirects handled differently from the requests library", expect = ["docs/compatibility.md### Redirects"] },
+  { id = "docs-06", category = "docs", text = "how to upload a file in a multipart form", expect = ["docs/quickstart.md### Sending Multipart File Uploads", "docs/advanced/clients.md### Multipart file encoding"] },
+  { id = "docs-07", category = "docs", text = "how are redirects handled differently from the requests library", expect = ["docs/compatibility.md### Redirects", "docs/compatibility.md### Determining the next redirect request"] },
   { id = "docs-08", category = "docs", text = "how to write my own authentication class", expect = ["docs/advanced/authentication.md### Custom authentication schemes"] },
-  { id = "docs-09", category = "docs", text = "how to test my code without making real network calls", expect = ["docs/advanced/transports.md### Mock transports"] },
+  { id = "docs-09", category = "docs", text = "how to test my code without making real network calls", expect = ["docs/advanced/transports.md### Mock transports", "docs/third_party_packages.md#### RESPX", "docs/third_party_packages.md#### pytest-HTTPX"] },
   { id = "docs-10", category = "docs", text = "how do I report a bug", expect = ["docs/contributing.md### Reporting Bugs or Other Issues"] },
 ]

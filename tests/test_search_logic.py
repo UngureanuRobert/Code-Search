@@ -89,6 +89,10 @@ def test_a_hit_must_be_the_right_definition_not_just_the_right_file() -> None:
     assert not is_hit(hit("5", "pkg/b.py", (10, 20), "Klass.method"), target)
     assert is_hit(hit("6", "docs/x.md", (1, 30)), Target("docs/x.md", 12, 12))
     assert not is_hit(hit("7", "docs/x.md", (13, 30)), Target("docs/x.md", 12, 12))
+    # A long section is split into several chunks; each of them is that section.
+    section = Target("docs/x.md", 12, 12, "Guide > Install")
+    assert is_hit(hit("8", "docs/x.md", (40, 60), "Guide > Install"), section)
+    assert not is_hit(hit("9", "docs/x.md", (61, 80), "Guide > Usage"), section)
 
 
 def test_metrics_are_computed_from_the_rank_of_the_first_hit(tmp_path: Path) -> None:

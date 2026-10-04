@@ -171,11 +171,13 @@ def find_symbol_span(
     return (row.start_line, row.end_line) if row else None
 
 
-def find_text_line(connection: Connection, snapshot_id: int, path: str, needle: str) -> int | None:
-    """The line of ``path`` on which ``needle`` first appears."""
+def find_text_line(
+    connection: Connection, snapshot_id: int, path: str, needle: str
+) -> tuple[int, str | None] | None:
+    """Where ``needle`` first appears in ``path``: its line and the section holding it."""
     result = connection.execute(
         text(
-            "SELECT start_line, text FROM chunks "
+            "SELECT start_line, symbol, text FROM chunks "
             "WHERE snapshot_id = :snapshot AND path = :path ORDER BY start_line"
         ),
         {"snapshot": snapshot_id, "path": path},
@@ -183,5 +185,5 @@ def find_text_line(connection: Connection, snapshot_id: int, path: str, needle: 
     for row in result:
         for offset, line in enumerate(row.text.splitlines()):
             if needle in line:
-                return int(row.start_line) + offset
+                return int(row.start_line) + offset, row.symbol
     return None

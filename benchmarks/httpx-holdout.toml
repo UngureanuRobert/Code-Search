@@ -5,6 +5,11 @@
 # were run once, after the changes that the first results prompted. They are
 # the check that those changes did not just fit the first set of questions.
 
+# Label audit, 2026-10-04: added two correct answers that had been left out
+# (h-hard-07, h-docs-03) and reworded h-text-04, which repeated the words of the
+# function name. After the audit this set has been looked at as well, so it is
+# no longer an untouched check for future changes; a new one is needed for that.
+
 question = [
   { id = "h-name-01", category = "name", text = "BasicAuth", expect = ["httpx/_auth.py::BasicAuth"] },
   { id = "h-name-02", category = "name", text = "WSGITransport", expect = ["httpx/_transports/wsgi.py::WSGITransport"] },
@@ -18,7 +23,7 @@ question = [
   { id = "h-hard-04", category = "hard-name", text = "Headers", expect = ["httpx/_models.py::Headers"] },
   { id = "h-hard-05", category = "hard-name", text = "httpx.Timeout", expect = ["httpx/_config.py::Timeout"] },
   { id = "h-hard-06", category = "hard-name", text = "encode_jsn", expect = ["httpx/_content.py::encode_json"] },
-  { id = "h-hard-07", category = "hard-name", text = "stream", expect = ["httpx/_api.py::stream", "httpx/_client.py::Client.stream"] },
+  { id = "h-hard-07", category = "hard-name", text = "stream", expect = ["httpx/_api.py::stream", "httpx/_client.py::Client.stream", "httpx/_client.py::AsyncClient.stream"] },
 
   { id = "h-mixed-01", category = "question-with-name", text = "What does get_environment_proxies do when NO_PROXY is set?", expect = ["httpx/_utils.py::get_environment_proxies"] },
   { id = "h-mixed-02", category = "question-with-name", text = "How does extract_cookies read the cookies of a response?", expect = ["httpx/_models.py::Cookies.extract_cookies"] },
@@ -30,7 +35,7 @@ question = [
   { id = "h-text-01", category = "text", text = "tell whether a redirect only upgrades the same address from insecure to secure", expect = ["httpx/_client.py::_is_https_redirect"] },
   { id = "h-text-02", category = "text", text = "check that two addresses share scheme, host and port", expect = ["httpx/_client.py::_same_origin"] },
   { id = "h-text-03", category = "text", text = "decide whether the request body is sent again after a redirect", expect = ["httpx/_client.py::BaseClient._redirect_stream"] },
-  { id = "h-text-04", category = "text", text = "encode form fields as a url encoded body", expect = ["httpx/_content.py::encode_urlencoded_data"] },
+  { id = "h-text-04", category = "text", text = "turn html form fields into the body of a post request", expect = ["httpx/_content.py::encode_urlencoded_data"] },
   { id = "h-text-05", category = "text", text = "turn bytes into text a piece at a time", expect = ["httpx/_decoders.py::TextDecoder", "httpx/_decoders.py::TextDecoder.decode"] },
   { id = "h-text-06", category = "text", text = "read the pagination links out of a response header", expect = ["httpx/_models.py::_parse_header_links", "httpx/_models.py::Response.links"] },
   { id = "h-text-07", category = "text", text = "convert an international domain name to its ascii form", expect = ["httpx/_urlparse.py::encode_host"] },
@@ -40,7 +45,7 @@ question = [
 
   { id = "h-docs-01", category = "docs", text = "how to send form encoded data", expect = ["docs/quickstart.md### Sending Form Encoded Data"] },
   { id = "h-docs-02", category = "docs", text = "how to log in with digest authentication", expect = ["docs/advanced/authentication.md### Digest authentication"] },
-  { id = "h-docs-03", category = "docs", text = "how to route only one domain through a different transport", expect = ["docs/advanced/transports.md### Mounting transports"] },
+  { id = "h-docs-03", category = "docs", text = "how to route only one domain through a different transport", expect = ["docs/advanced/transports.md### Mounting transports", "docs/advanced/transports.md#### Domain routing"] },
   { id = "h-docs-04", category = "docs", text = "how to check which http version a response used", expect = ["docs/http2.md### Inspecting the HTTP version"] },
   { id = "h-docs-05", category = "docs", text = "how to let it guess the text encoding of a response", expect = ["docs/advanced/text-encodings.md### Using auto-detection"] },
   { id = "h-docs-06", category = "docs", text = "how to show a progress bar while downloading", expect = ["docs/advanced/clients.md### Monitoring download progress"] },

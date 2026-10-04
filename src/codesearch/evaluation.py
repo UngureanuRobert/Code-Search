@@ -73,10 +73,13 @@ def resolve_targets(connection: Connection, snapshot_id: int, question: Question
             targets.append(Target(path, span[0], span[1], qualname))
         else:
             path, _, needle = spec.partition("#")
-            line = store.find_text_line(connection, snapshot_id, path, needle)
-            if line is None:
+            found = store.find_text_line(connection, snapshot_id, path, needle)
+            if found is None:
                 raise ValueError(f"{question.id}: {needle!r} not found in {path}")
-            targets.append(Target(path, line, line))
+            # Naming the section makes every chunk of a long section count,
+            # just as every part of a long function does.
+            line, section = found
+            targets.append(Target(path, line, line, section))
     return targets
 
 

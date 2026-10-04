@@ -20,39 +20,51 @@ Main set, 75 questions ([report](benchmarks/results/httpx.md)):
 
 | Mode | Recall@1 | Recall@5 | Recall@10 | MRR | ms / query |
 |---|---:|---:|---:|---:|---:|
-| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 5 |
-| keyword (BM25) | 29.3% | 53.3% | 64.0% | 0.391 | 16 |
-| semantic | 46.7% | 81.3% | 88.0% | 0.609 | 112 |
-| hybrid (fusion only) | 65.3% | 85.3% | 97.3% | 0.747 | 129 |
-| hybrid + rerank | 77.3% | 90.7% | 97.3% | 0.837 | 6,943 |
+| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 3 |
+| keyword (BM25) | 32.0% | 53.3% | 68.0% | 0.417 | 13 |
+| semantic | 48.0% | 85.3% | 92.0% | 0.636 | 72 |
+| hybrid (fusion only) | 70.7% | 85.3% | 98.7% | 0.781 | 87 |
+| hybrid + rerank | 78.7% | 92.0% | 98.7% | 0.851 | 7,627 |
 
-Held-out set, 34 questions ([report](benchmarks/results/httpx-holdout.md)):
+Second set, 34 questions ([report](benchmarks/results/httpx-holdout.md)):
 
 | Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
 |---|---:|---:|---:|---:|
-| hybrid (fusion only) | 70.6% | 91.2% | 97.1% | 0.790 |
-| hybrid + rerank | 79.4% | 94.1% | 97.1% | 0.860 |
+| hybrid (fusion only) | 73.5% | 91.2% | 94.1% | 0.807 |
+| hybrid + rerank | 79.4% | 91.2% | 97.1% | 0.855 |
 
-How to read these numbers:
+How these numbers came about, in order:
 
-- **The main set has been looked at; the held-out set has not.** The first
-  run on the main set (hybrid + rerank: 73.3% / 94.7% / MRR 0.801) showed two
-  weak categories, which led to two changes: documents are now split at their
-  headings, and lookalike name matches only count when the query is a single
-  name. The held-out questions were written before those changes were
-  measured and were run once, afterwards. They agree with the main set, which
-  is the evidence that the changes are real improvements and not a fit to the
-  first 75 questions.
+1. **First run**, main set only: hybrid + rerank 73.3% / 94.7% Recall@1/@10,
+   MRR 0.801. It showed two weak categories.
+2. **Two changes** followed: documents are split at their headings, and
+   lookalike name matches only vote when the query is a single name. The
+   second set was written before those changes were measured and run once
+   afterwards: 79.4% / 97.1%, MRR 0.860, against 77.3% / 97.3%, MRR 0.837 on
+   the main set. The agreement is the evidence that the changes were real
+   improvements and not a fit to the first 75 questions.
+3. **Label audit**: every expected answer in both sets was checked against the
+   code. Fifteen questions were missing answers that are just as correct,
+   four repeated the words of the function they were looking for and were
+   reworded, and a long documentation section now counts whichever of its
+   chunks is returned. One search change came out of it: for a misspelt
+   name, the nearest name is ranked first. The tables above are after this
+   step. Each file's header lists what was changed.
+
+What to keep in mind:
+
 - No numeric setting was tuned on either set: the fusion constant and the pool
   sizes are the conventional ones.
-- Keyword search on its own got worse with the heading-based split (72.0% to
-  64.0% Recall@10): prose sections now compete with code for plain-word
-  queries. The combined modes improved anyway.
-- Both sets were written alongside the code and have not yet been reviewed
-  by anyone independent. Treat the absolute numbers with care.
+- Both sets have now been inspected, so neither is an untouched check any
+  more. The next change to the search needs new questions.
+- The questions and the audit were written alongside the code.
+  No one independent has reviewed them.
 - The samples are small: one question is 1.3 points in the main set and 2.9
-  in the held-out set.
-- The models ran on a laptop CPU, which is why reranking takes about 7 s per
+  in the second.
+- For a plain-words question only the implementing code counts. A test or a
+  documentation page about the same thing is scored as a miss, and tests
+  often rank above the implementation; that is a known weakness.
+- The models ran on a laptop CPU, which is why reranking takes 7 to 20 s per
   query.
 
 ## Design

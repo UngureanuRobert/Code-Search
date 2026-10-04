@@ -148,8 +148,11 @@ class Searcher:
             # Someone who types exactly a name wants its definition. No model
             # is better at that than the symbol table, so exact matches lead.
             exact = [hit for hit in symbol_hits if hit.score >= _EXACT]
-            pinned = {hit.chunk_id for hit in exact}
-            return (exact + [hit for hit in fused if hit.chunk_id not in pinned])[:limit]
+            # With no exact match the query is most likely a misspelt name, and
+            # the single nearest name is the best guess.
+            leading = exact or symbol_hits[:1]
+            pinned = {hit.chunk_id for hit in leading}
+            return (leading + [hit for hit in fused if hit.chunk_id not in pinned])[:limit]
 
         if rerank and self._reranker is not None:
             fused = self._rerank(query, fused[:_RERANK_POOL]) + fused[_RERANK_POOL:]
