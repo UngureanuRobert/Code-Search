@@ -270,3 +270,24 @@ def find_definitions(connection: Connection, snapshot_id: int, name: str) -> lis
         {"snapshot": snapshot_id, "name": name},
     )
     return [(row.path, row.qualname) for row in result]
+
+
+def chunks_at(
+    connection: Connection, snapshot_id: int, locations: Sequence[tuple[str, int]]
+) -> list[Row]:
+    """The chunk covering each (path, line), in the order given and without repeats."""
+    found: list[Row] = []
+    seen: set[str] = set()
+    for path, line in locations:
+        row = connection.execute(
+            text(
+                "SELECT id::text AS chunk_id, path, start_line, end_line, kind, symbol, text "
+                "FROM chunks WHERE snapshot_id = :snapshot AND path = :path "
+                "AND start_line <= :line AND end_line >= :line LIMIT 1"
+            ),
+            {"snapshot": snapshot_id, "path": path, "line": line},
+        ).first()
+        if row is not None and row.chunk_id not in seen:
+            seen.add(row.chunk_id)
+            found.append(row._asdict())
+    return found

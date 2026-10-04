@@ -17,6 +17,7 @@ from codesearch.gitrepo import GitError, GitRepo
 from codesearch.languages import detect_language
 
 if TYPE_CHECKING:
+    from codesearch.answering import Source
     from codesearch.search import Searcher
 
 app = typer.Typer(
@@ -134,6 +135,7 @@ def serve(
 # model libraries takes seconds, and `inspect` or `--help` should not pay for it.
 
 NameOption = Annotated[str, typer.Option("--repo", help="Name the repository is indexed under.")]
+_EXPLAIN_SOURCES = 10
 
 
 @app.command()
@@ -256,18 +258,25 @@ def ask(
     ] = 8,
 ) -> None:
     """Answer a question about an indexed repository, citing file and lines."""
-    import anthropic
-
     from codesearch import store
-    from codesearch.answering import answer_question, number_sources
-    from codesearch.config import get_settings
+    from codesearch.answering import number_sources
 
-    settings = get_settings()
     hits = _open_searcher(name, with_reranker=True).hybrid(question, sources, rerank=True)
     with store.get_engine().connect() as connection:
         rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
     numbered = number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
 
+    typer.echo(_answer(question, numbered))
+
+
+def _answer(question: str, numbered: Sequence[Source]) -> str:
+    """Ask the model and format its answer with the sources it cites."""
+    import anthropic
+
+    from codesearch.answering import answer_question
+    from codesearch.config import get_settings
+
+    settings = get_settings()
     key = settings.anthropic_api_key
     try:
         # Without a key in the settings, the SDK looks for credentials on its own.
@@ -284,20 +293,20 @@ def ask(
     except anthropic.AnthropicError as error:
         _fail(f"could not call the Anthropic API: {error}")
 
-    typer.echo(answer.text)
-    typer.echo()
+    lines = [answer.text, ""]
     if not answer.answered:
-        typer.echo("note: the retrieved sources did not support a full answer")
+        lines.append("note: the sources did not support a full answer")
     if answer.rejected:
-        typer.echo(f"note: dropped citations that match no source: {list(answer.rejected)}")
+        lines.append(f"note: dropped citations that match no source: {list(answer.rejected)}")
     if answer.citations:
-        typer.echo("Sources")
+        lines.append("Sources")
         for source in answer.citations:
             hit = source.hit
             location = f"{hit.path}:{hit.start_line}-{hit.end_line}"
-            typer.echo(f"  [{source.number}] {location}  {hit.symbol or ''}".rstrip())
-        typer.echo()
-    typer.echo(f"{answer.model}, {answer.input_tokens} tokens in, {answer.output_tokens} out")
+            lines.append(f"  [{source.number}] {location}  {hit.symbol or ''}".rstrip())
+        lines.append("")
+    lines.append(f"{answer.model}, {answer.input_tokens} tokens in, {answer.output_tokens} out")
+    return "\n".join(lines)
 
 
 @app.command()
@@ -311,6 +320,9 @@ def impact(
     ] = 3,
     rebuild: Annotated[
         bool, typer.Option("--rebuild", help="Resolve the graph again from the stored references.")
+    ] = False,
+    explain: Annotated[
+        bool, typer.Option("--explain", help="Have the model explain the impact (paid API call).")
     ] = False,
 ) -> None:
     """List what uses a definition, directly or through other definitions.
@@ -357,6 +369,41 @@ def impact(
     guesses = sum(item.confidence == "name" for item in found)
     if guesses:
         typer.echo(f"{guesses} of {len(found)} rest on a name match alone and may be wrong")
+
+    if explain and found:
+        from codesearch.answering import number_sources
+        from codesearch.search import Hit
+
+        # The definition itself, then its nearest users: as many as fit a readable prompt.
+        nearest = found[: _EXPLAIN_SOURCES - 1]
+        with engine.connect() as connection:
+            span = store.find_symbol_span(connection, snapshot.id, *targets[0])
+            # For each user, the chunk around the line that uses the target: a long
+            # function is split into parts, and only one of them holds the call.
+            locations = [
+                (targets[0][0], span[0] if span else 1),
+                *((item.node[0], item.line) for item in nearest),
+            ]
+            chunks = store.chunks_at(connection, snapshot.id, locations)
+        hits = [
+            Hit(
+                c["chunk_id"],
+                c["path"],
+                c["start_line"],
+                c["end_line"],
+                c["kind"],
+                c["symbol"],
+                0.0,
+            )
+            for c in chunks
+        ]
+        question = (
+            f"Source 1 defines `{symbol}`. The other sources are code that uses it, directly or "
+            f"through another function. What does each of them rely on, and what could break "
+            f"in them if `{symbol}` changed its behaviour, its arguments or its return value?"
+        )
+        typer.echo()
+        typer.echo(_answer(question, number_sources(hits, [str(c["text"]) for c in chunks])))
 
 
 @app.command("eval-graph")
@@ -416,7 +463,7 @@ def evaluate_answer_quality(
     import anthropic
 
     from codesearch import store
-    from codesearch.answering import Answer, Source, answer_question, number_sources
+    from codesearch.answering import Answer, answer_question, number_sources
     from codesearch.config import get_settings
     from codesearch.evaluation import (
         AnswerRecord,

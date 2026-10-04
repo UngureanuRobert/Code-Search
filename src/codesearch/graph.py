@@ -57,6 +57,8 @@ class Dependent:
     confidence: str
     """The weakest confidence on the path that leads here."""
     via: Node
+    line: int = 0
+    """The line, in this dependent's file, of the use that makes it a dependent."""
 
 
 def module_of(path: str) -> str:
@@ -300,7 +302,7 @@ def dependents(edges: Iterable[Edge], targets: Iterable[Node], depth: int = 3) -
             weakest = max(confidence, edge.confidence, key=lambda name: strength[name])
             if edge.source in start or edge.source in seen:
                 continue
-            seen[edge.source] = Dependent(edge.source, distance + 1, weakest, node)
+            seen[edge.source] = Dependent(edge.source, distance + 1, weakest, node, edge.line)
             queue.append((edge.source, distance + 1, weakest))
     return sorted(
         seen.values(), key=lambda item: (item.depth, strength[item.confidence], item.node)
