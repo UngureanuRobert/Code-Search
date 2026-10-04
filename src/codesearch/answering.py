@@ -13,7 +13,11 @@ from codesearch.search import Hit
 
 # Thinking is on by default for this model; a short answer still needs room for it.
 _MAX_TOKENS = 16000
-_MARKER = re.compile(r"\[(\d+)\]")
+# A citation marker is `[3]` in prose. The same characters also occur in code
+# the answer quotes (`parts[0]`), which must not be read as a citation: code
+# spans are removed first, and a marker glued to a name or a call is ignored.
+_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
+_MARKER = re.compile(r"(?<![\w)])\[(\d+)\]")
 
 SYSTEM_PROMPT = """\
 You answer questions about a code repository for a developer who is reading its code.
@@ -101,7 +105,8 @@ def check_citations(
     sources is an invention and must not reach the reader as a link.
     """
     by_number = {source.number: source for source in sources}
-    cited = dict.fromkeys([*listed, *(int(number) for number in _MARKER.findall(text))])
+    prose = _CODE.sub(" ", text)
+    cited = dict.fromkeys([*listed, *(int(number) for number in _MARKER.findall(prose))])
     valid = tuple(by_number[number] for number in cited if number in by_number)
     rejected = tuple(number for number in cited if number not in by_number)
     return valid, rejected

@@ -119,3 +119,19 @@ def test_a_refusal_or_a_cut_off_response_is_reported_not_parsed() -> None:
 def test_sources_are_numbered_from_one() -> None:
     assert [source.number for source in SOURCES] == [1, 2]
     assert isinstance(SOURCES[0], Source)
+
+
+def test_indexing_in_quoted_code_is_not_a_citation() -> None:
+    # Both of these were once read as citations of sources 0 and 2.
+    text = "It returns `mimetypes.guess_type(filename)[0]` [1], then reads auth_info[2] and `x[7]`."
+    valid, rejected = check_citations(text, [1], SOURCES)
+
+    assert [source.number for source in valid] == [1]
+    assert rejected == ()
+
+
+def test_adjacent_markers_are_all_read() -> None:
+    valid, rejected = check_citations("Both do this [1][2], unlike [9].", [], SOURCES)
+
+    assert [source.number for source in valid] == [1, 2]
+    assert rejected == (9,)

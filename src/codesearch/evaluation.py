@@ -183,6 +183,9 @@ class AnswerRecord:
     """Citations that matched no source and were dropped."""
     input_tokens: int
     output_tokens: int
+    text: str = ""
+    """The answer itself, kept so that it can be re-examined without paying for it again."""
+    cited: tuple[int, ...] = ()
 
 
 def evaluate_answers(
@@ -209,6 +212,8 @@ def evaluate_answers(
             rejected=len(result.rejected),
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
+            text=result.text,
+            cited=tuple(source.number for source in result.citations),
         )
         records.append(record)
         on_record(record)
