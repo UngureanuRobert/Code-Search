@@ -81,6 +81,20 @@ class _Index:
 
 def resolve(files: Iterable[FileFacts]) -> list[Edge]:
     """Turn every reference of a snapshot into an edge, where its target can be determined."""
+    edges = []
+    for path, reference, found in resolve_references(files):
+        if found is not None:
+            target, confidence = found
+            source = (path, reference.scope or MODULE_SCOPE)
+            if target != source:
+                edges.append(Edge(source, target, reference.kind.value, confidence, reference.line))
+    return edges
+
+
+def resolve_references(
+    files: Iterable[FileFacts],
+) -> list[tuple[str, Reference, tuple[Node, str] | None]]:
+    """Every reference of a snapshot with what it resolves to: (target, confidence) or None."""
     files = list(files)
     index = _Index()
     for facts in files:
@@ -93,18 +107,11 @@ def resolve(files: Iterable[FileFacts]) -> list[Edge]:
         index.symbols[facts.path] = table
         index.imports[facts.path] = facts.imports
 
-    edges = []
-    for facts in files:
-        for reference in facts.references:
-            found = _resolve_reference(index, facts.path, reference)
-            if found is not None:
-                target, confidence = found
-                source = (facts.path, reference.scope or MODULE_SCOPE)
-                if target != source:
-                    edges.append(
-                        Edge(source, target, reference.kind.value, confidence, reference.line)
-                    )
-    return edges
+    return [
+        (facts.path, reference, _resolve_reference(index, facts.path, reference))
+        for facts in files
+        for reference in facts.references
+    ]
 
 
 def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[Node, str] | None:
@@ -127,11 +134,15 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
 
     if index.has(path, root):
         qualname = ".".join(parts)
-        while not index.has(
-            path, qualname
-        ):  # `Config.load().x`: fall back to `Config.load`, `Config`
+        # `Config.load().x` names nothing; fall back to `Config.load`, then `Config`.
+        while not index.has(path, qualname):
             qualname = qualname.rpartition(".")[0]
         return (path, qualname), "local"
+
+    starred = _star_binding(index, path, root, _MAX_HOPS)
+    if starred is not None:
+        target = _follow(index, starred, rest)
+        return (target, "import") if target is not None else None
 
     # An attribute of something unknown (`response.read()`): only a unique name is worth a guess.
     return _guess_by_name(index, rest[-1]) if rest else None
@@ -236,10 +247,35 @@ def _follow(index: _Index, bound: tuple[str, str | None], rest: Sequence[str]) -
         if qualname:
             return path, qualname
         # Not defined there; it may be re-exported from somewhere else.
-        again = _binding(index, path, names[0], None)
+        again = _binding(index, path, names[0], None) or _star_binding(
+            index, path, names[0], _MAX_HOPS
+        )
         if again is None:
             return None
         module, names = again[0], [*([again[1]] if again[1] else []), *names[1:]]
+    return None
+
+
+def _star_binding(index: _Index, path: str, name: str, hops: int) -> tuple[str, str | None] | None:
+    """Where ``name`` comes from if ``path`` got it through ``from module import *``.
+
+    Packages often build their public interface this way (``httpx/__init__.py``
+    does), so without it nothing written as ``package.name`` would resolve.
+    """
+    if hops == 0:
+        return None
+    for item in index.imports.get(path, ()):
+        if not item.is_star or item.scope is not None:
+            continue
+        module = _absolute_module(path, item)
+        source = index.modules.get(module)
+        if source is None:
+            continue
+        if index.has(source, name):
+            return module, name
+        found = _binding(index, source, name, None) or _star_binding(index, source, name, hops - 1)
+        if found is not None:
+            return found
     return None
 
 

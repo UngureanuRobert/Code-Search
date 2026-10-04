@@ -66,6 +66,11 @@ strict = true
 files = ["src", "tests"]
 warn_unreachable = true
 
+[[tool.mypy.overrides]]
+# Jedi is only used to check the reference graph and ships no type information.
+module = ["jedi.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"

@@ -41,6 +41,18 @@ REPO = {
         def clean():
             return None
         """,
+    "pkg/public.py": """
+        from .helpers import *
+        from .models import *
+        """,
+    "script.py": """
+        import pkg.public
+        from pkg.public import *
+
+        def job():
+            clean()
+            return pkg.public.User()
+        """,
     "app.py": """
         import pkg
         from pkg import run as go
@@ -108,3 +120,9 @@ def test_dependents_follow_the_graph_backwards_and_keep_the_weakest_confidence()
         ("app.py::main", 3, "name"),
     ]
     assert dependents(edges(), [("pkg/models.py", "Base.save")], depth=1) == result[:1]
+
+
+def test_names_brought_in_by_a_star_import_are_followed() -> None:
+    # pkg/public.py defines nothing: everything in it comes from `import *`.
+    assert found("script.py::job", "pkg/helpers.py::clean") == ("call", "import")
+    assert found("script.py::job", "pkg/models.py::User") == ("call", "import")

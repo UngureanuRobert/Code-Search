@@ -1,0 +1,128 @@
+"""Checks the reference graph against Jedi, an independent Python analyzer.
+
+The graph resolver here works from names, imports and class structure. Jedi
+infers types, so it can say what ``obj.method()`` calls where the resolver can
+only guess. Neither is ground truth, but where both give an answer they should
+agree, and where Jedi resolves a call the resolver should not be silent.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from codesearch.domain import ReferenceKind
+from codesearch.graph import FileFacts, module_of, resolve_references
+
+_UNRESOLVED = "(unresolved)"
+
+
+@dataclass(frozen=True, slots=True)
+class GraphCheck:
+    by_confidence: Mapping[str, Counter[str]]
+    """Per confidence level: how many calls agree, disagree or could not be checked."""
+    missed: int
+    """Calls that Jedi resolves inside the repository and the resolver leaves unresolved."""
+
+    @property
+    def agree(self) -> int:
+        return sum(counts["agree"] for counts in self.by_confidence.values())
+
+    @property
+    def disagree(self) -> int:
+        return sum(counts["disagree"] for counts in self.by_confidence.values())
+
+    @property
+    def recall(self) -> float:
+        total = self.agree + self.disagree + self.missed
+        return self.agree / total if total else 0.0
+
+
+def check_against_jedi(
+    root: Path, files: Sequence[FileFacts], sources: Mapping[str, str]
+) -> GraphCheck:
+    """Compare the resolver with Jedi on every call in ``files``.
+
+    ``root`` must hold the same files on disk, because Jedi follows imports by
+    reading them. ``sources`` maps each path to its text.
+    """
+    import jedi
+
+    project = jedi.Project(str(root))
+    scripts: dict[str, jedi.Script] = {}
+    by_confidence: dict[str, Counter[str]] = {}
+    missed = 0
+
+    for path, reference, found in resolve_references(files):
+        if reference.kind is not ReferenceKind.CALL:
+            continue
+        lines = sources[path].splitlines()
+        last = reference.name.rpartition(".")[2]
+        match = re.search(rf"\b{re.escape(last)}\s*\(", lines[reference.line - 1])
+        if match is None:
+            continue  # the name and its parenthesis are on different lines
+        if path not in scripts:
+            scripts[path] = jedi.Script(sources[path], path=str(root / path), project=project)
+        expected = _jedi_target(root, scripts[path], reference.line, match.start())
+
+        if found is None:
+            missed += expected not in (None, "(outside)")
+            continue
+        (target_path, qualname), confidence = found
+        ours = f"{module_of(target_path)}.{qualname}"
+        counts = by_confidence.setdefault(confidence, Counter())
+        if expected is None:
+            counts["unchecked"] += 1  # Jedi could not resolve it either way
+        elif expected in (ours, f"{ours}.__init__") or ours == f"{expected}.__init__":
+            counts["agree"] += 1
+        else:
+            counts["disagree"] += 1
+    return GraphCheck(by_confidence, missed)
+
+
+def _jedi_target(root: Path, script: object, line: int, column: int) -> str | None:
+    """Full name of the definition Jedi finds, "(outside)" if it is not in the repository."""
+    try:
+        names = script.goto(line, column, follow_imports=True)  # type: ignore[attr-defined]
+    except Exception:
+        return None  # Jedi gives up on some constructs; that is "could not check", not a miss
+    outside = False
+    for name in names:
+        module_path = name.module_path
+        inside = module_path is not None and root in Path(module_path).parents
+        if inside and name.type in ("function", "class") and name.full_name:
+            return str(name.full_name)
+        outside = outside or not inside
+    return "(outside)" if outside else None
+
+
+def render_graph_check(title: str, check: GraphCheck) -> str:
+    lines = [f"# {title}", ""]
+    lines += [
+        "| Confidence | Agree | Disagree | Not checkable | Precision |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    order = ("local", "import", "self", "inherited", "name")
+    for confidence in order:
+        counts = check.by_confidence.get(confidence, Counter())
+        judged = counts["agree"] + counts["disagree"]
+        precision = f"{counts['agree'] / judged:.1%}" if judged else "n/a"
+        lines.append(
+            f"| {confidence} | {counts['agree']} | {counts['disagree']} "
+            f"| {counts['unchecked']} | {precision} |"
+        )
+    judged = check.agree + check.disagree
+    lines += [
+        "",
+        f"Overall precision where Jedi has an answer: "
+        f"{check.agree / judged:.1%} ({check.agree}/{judged})."
+        if judged
+        else "",
+        f"Recall: {check.recall:.1%}. Of the calls Jedi resolves to a definition in the "
+        f"repository, the resolver finds the same one for {check.agree}, a different one "
+        f"for {check.disagree}, and none for {check.missed}.",
+    ]
+    return "\n".join(lines) + "\n"

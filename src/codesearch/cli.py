@@ -349,6 +349,44 @@ def impact(
         typer.echo(f"{guesses} of {len(found)} rest on a name match alone and may be wrong")
 
 
+@app.command("eval-graph")
+def evaluate_graph(
+    repo: RepoArgument,
+    output: Annotated[Path | None, typer.Option(help="Write the report to this file.")] = None,
+) -> None:
+    """Compare the reference graph with Jedi, on the commit that is checked out.
+
+    Jedi follows imports by reading files from disk, so the working tree has to
+    be at the commit being checked.
+    """
+    from codesearch.graph import FileFacts
+    from codesearch.graphcheck import check_against_jedi, render_graph_check
+
+    try:
+        git = GitRepo(repo)
+        commit = git.resolve("HEAD")
+        facts: list[FileFacts] = []
+        sources: dict[str, str] = {}
+        with git.blobs() as blobs:
+            for entry in git.list_files(commit):
+                if detect_language(entry.path) != "python":
+                    continue
+                data = blobs.read(entry.blob_sha)
+                found = analyze(data, "python")
+                facts.append(FileFacts(entry.path, found.symbols, found.imports, found.references))
+                sources[entry.path] = data.decode("utf-8", errors="replace")
+    except GitError as error:
+        _fail(str(error))
+
+    check = check_against_jedi(repo.resolve(), facts, sources)
+    title = f"Reference graph of {repo.resolve().name} at {commit[:12]}, checked against Jedi"
+    report = render_graph_check(title, check)
+    typer.echo(report)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+
+
 @app.command("eval-answers")
 def evaluate_answer_quality(
     benchmark: Annotated[Path, typer.Argument(help="TOML file of questions and expected sources.")],
