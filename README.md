@@ -4,33 +4,36 @@ Search and question answering over git repositories that treats code as code:
 it indexes functions, classes and imports rather than windows of text, combines
 exact and semantic search, and cites `file:line` at a pinned commit.
 
-> **Status: in progress.** Indexing, three search modes, their combination with
-> a reranker, and a retrieval benchmark work today. Answers written by an LLM,
-> the reference graph and incremental indexing are planned; see the
-> [roadmap](#roadmap). Nothing in this README describes a feature that does
-> not exist yet without saying so.
+> **Status: in progress.** Indexing (incremental, driven by a webhook), search,
+> answers with checked citations and impact analysis work today and are
+> measured below. History (commits, pull requests, issues) and a web UI are
+> planned; see the [roadmap](#roadmap). Nothing in this README describes a
+> feature that does not exist yet without saying so.
 
 ## Results so far
 
-`encode/httpx` at tag 0.28.1 (89 files, 1,425 symbols, 1,512 chunks). A
-question counts as answered only if the right function, class or
+All on `encode/httpx` at tag 0.28.1: 89 files, 1,425 symbols, 1,512 chunks.
+
+### Search
+
+A question counts as answered only if the right function, class or
 documentation section is among the results; the right file is not enough.
 
 Main set, 75 questions ([report](benchmarks/results/httpx.md)):
 
 | Mode | Recall@1 | Recall@5 | Recall@10 | MRR | ms / query |
 |---|---:|---:|---:|---:|---:|
-| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 3 |
-| keyword (BM25) | 32.0% | 53.3% | 68.0% | 0.417 | 13 |
-| semantic | 48.0% | 85.3% | 92.0% | 0.636 | 72 |
-| hybrid (fusion only) | 70.7% | 85.3% | 98.7% | 0.781 | 87 |
-| hybrid + rerank | 78.7% | 92.0% | 98.7% | 0.851 | 7,627 |
+| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 5 |
+| keyword (BM25) | 32.0% | 54.7% | 69.3% | 0.416 | 10 |
+| semantic | 48.0% | 85.3% | 92.0% | 0.636 | 75 |
+| hybrid (fusion only) | 65.3% | 88.0% | 98.7% | 0.751 | 93 |
+| hybrid + rerank | 78.7% | 92.0% | 98.7% | 0.851 | 7,351 |
 
 Second set, 34 questions ([report](benchmarks/results/httpx-holdout.md)):
 
 | Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
 |---|---:|---:|---:|---:|
-| hybrid (fusion only) | 73.5% | 91.2% | 94.1% | 0.807 |
+| hybrid (fusion only) | 73.5% | 94.1% | 94.1% | 0.805 |
 | hybrid + rerank | 79.4% | 91.2% | 97.1% | 0.855 |
 
 How these numbers came about, in order:
@@ -48,8 +51,12 @@ How these numbers came about, in order:
    four repeated the words of the function they were looking for and were
    reworded, and a long documentation section now counts whichever of its
    chunks is returned. One search change came out of it: for a misspelt
-   name, the nearest name is ranked first. The tables above are after this
-   step. Each file's header lists what was changed.
+   name, the nearest name is ranked first.
+4. **Incremental indexing** replaced the corpus-average length in BM25 with a
+   fixed reference, so that a chunk's vector depends on that chunk alone.
+   Hybrid + rerank did not move. Fusion alone lost 5.4 points of Recall@1 on
+   the main set (70.7% to 65.3%) and gained 2.7 of Recall@5. The tables above
+   are after this step.
 
 What to keep in mind:
 
@@ -64,8 +71,62 @@ What to keep in mind:
 - For a plain-words question only the implementing code counts. A test or a
   documentation page about the same thing is scored as a miss, and tests
   often rank above the implementation; that is a known weakness.
-- The models ran on a laptop CPU, which is why reranking takes 7 to 20 s per
+- The models ran on a laptop CPU, which is why reranking takes about 7 s per
   query.
+
+### Answers
+
+`codesearch ask` gives the eight best results to `claude-opus-5-5` and checks
+every citation in the answer against them. The threshold was committed before
+the results were read: at least 90% of answers cite a correct source.
+
+| | Main set | Second set |
+|---|---:|---:|
+| Answers that cite a correct source | 98.7% (74/75) | 94.1% (32/34) |
+| When a correct source was retrieved, it was cited | 100% (74/74) | 100% (32/32) |
+| When none was retrieved, the model declined | 0/1 | 0/2 |
+| Cost of the run | $1.69 | $0.73 |
+
+- The three misses are the three questions where search did not put a correct
+  source among the eight. The model answered from what it had instead of
+  declining.
+- The run reported three citations that matched no source. All three were the
+  checker reading quoted code such as `guess_type(filename)[0]` as a citation.
+  With that fixed, the same three questions asked again produced none. The
+  original answers were not stored, so this is strong evidence rather than a
+  replay; records keep the answer text from now on.
+
+### Reference graph
+
+Every call the resolver handles was compared with what
+[Jedi](https://github.com/davidhalter/jedi), an independent analyzer that
+infers types, finds for the same call
+([report](benchmarks/results/graph-httpx.md)).
+
+| How the target was found | Agree | Disagree | Precision |
+|---|---:|---:|---:|
+| same file | 221 | 16 | 93.2% |
+| through imports, including re-exports | 1,042 | 11 | 99.0% |
+| `self.method` on the enclosing class | 102 | 0 | 100% |
+| on a base class | 28 | 0 | 100% |
+| by a unique name, a guess | 239 | 8 | 96.8% |
+
+Overall the two agree on 1,632 of the 1,667 calls both resolve (97.9%). Of the
+calls Jedi resolves to a definition in the repository, the resolver finds
+77.9%; the rest need type inference, which it does not do. The first
+comparison gave 35%: names that reach a module through `from x import *` were
+not followed, and httpx builds its whole public interface that way.
+
+### Incremental indexing
+
+- Four commits that add, change, move and delete files, applied one by one,
+  leave PostgreSQL and Qdrant in exactly the state that indexing each commit
+  from scratch produces (`tests/test_incremental.py`).
+- httpx 0.28.0 to 0.28.1: 5 of 89 files processed, 0.9 s. A full rebuild with
+  every embedding already cached takes 21.8 s; the first one, computing the
+  embeddings on a laptop CPU, took 49 minutes.
+- A signed push sent to the webhook was queued, picked up by a Celery worker
+  and indexed 25 s later, nearly all of it loading the embedding model.
 
 ## Design
 
@@ -89,13 +150,13 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | Phase | Scope | State |
 |------:|-------|-------|
 | 0 | Foundation: project, tests, CI, Docker Compose (PostgreSQL, Qdrant, Redis), API skeleton, migrations | done; CI has not run yet |
-| 1 | Ingestion and parsing: git object reader, symbols, imports, references | done except references |
+| 1 | Ingestion and parsing: git object reader, symbols, imports, references | done |
 | 2 | Chunking and indexing: PostgreSQL schema, chunks with context headers, code-aware tokens, Qdrant (dense + sparse), three search modes | done |
 | 3 | Benchmark: 50-80 questions written for this project, on `encode/httpx`; Recall@K, MRR, exact source hit | done; the questions have had no independent review |
 | 4 | Hybrid search and reranking, measured against phase 3 | done |
-| 5 | Answers with validated `file:line` citations | written and unit-tested; not yet run against the API |
-| 6 | Reference graph and impact analysis, with a confidence level on every edge | planned |
-| 7 | Incremental indexing, GitHub webhook, background workers | planned |
+| 5 | Answers with validated `file:line` citations | done |
+| 6 | Reference graph and impact analysis, with a confidence level on every edge | done |
+| 7 | Incremental indexing, GitHub webhook, background workers | done |
 | 8 | History: commits, pull requests and issues linked to files and symbols | planned |
 | 9 | Web UI, tracing, Docker images | planned |
 
