@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,6 +31,11 @@ class Settings(BaseSettings):
     qdrant_collection: str = "chunks"
     embedding_model: str = "Alibaba-NLP/gte-modernbert-base"
     reranker_model: str = "Alibaba-NLP/gte-reranker-modernbert-base"
+
+    # Clones of the indexed repositories, one directory per repository name.
+    repos_dir: Path = Path("repos")
+    # Shared secret for GitHub webhooks. Unset means webhooks are refused.
+    github_webhook_secret: SecretStr | None = None
 
     answer_model: str = "claude-opus-5-5"
     # Read under its usual name, without the prefix: it is the variable the

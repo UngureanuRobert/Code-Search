@@ -59,6 +59,10 @@ class GitRepo:
             raise GitError(f"unknown revision: {rev!r}") from None
         return output.decode("ascii").strip()
 
+    def fetch(self) -> None:
+        """Download new commits and tags from the remote the repository was cloned from."""
+        self._git("fetch", "--quiet", "--tags", "origin")
+
     def list_files(self, commit: str) -> list[TreeEntry]:
         """Every regular file in ``commit``, sorted by path.
 
