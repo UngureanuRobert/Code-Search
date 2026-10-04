@@ -8,6 +8,7 @@ and is the baseline the tree-based strategy is measured against.
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -73,6 +74,57 @@ def chunk_lines(lines: LineIndex, config: ChunkingConfig = DEFAULT_CHUNKING) -> 
         _chunk(lines, start, end, ChunkKind.TEXT, None)
         for start, end in _windows(lines, 1, lines.line_count, config.max_weight)
     ]
+
+
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_FENCE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+
+
+def chunk_markdown(lines: LineIndex, config: ChunkingConfig = DEFAULT_CHUNKING) -> list[Chunk]:
+    """Chunk a Markdown document at its headings.
+
+    A chunk is one section: a heading and the text under it, up to the next
+    heading of any level. Its ``symbol`` is the trail of headings above it,
+    which tells a reader (and the search index) what the section is about even
+    when its own heading is as terse as "Usage".
+
+    A heading with nothing under it joins the section that follows, so a page
+    title does not end up alone. A section over the budget is cut by lines.
+    """
+    sections: list[tuple[int, str | None]] = []
+    trail: list[tuple[int, str]] = []
+    in_fence = False
+    for number in range(1, lines.line_count + 1):
+        line = lines.text(number, number).rstrip("\r\n")
+        if _FENCE.match(line):
+            in_fence = not in_fence  # a `# comment` inside a code block is not a heading
+        match = None if in_fence else _HEADING.match(line)
+        if match is None:
+            if not sections and line.strip():
+                sections.append((number, None))  # text before the first heading
+            continue
+        level = len(match.group(1))
+        while trail and trail[-1][0] >= level:
+            trail.pop()
+        trail.append((level, match.group(2)))
+        sections.append((number, " > ".join(title for _, title in trail)))
+
+    chunks: list[Chunk] = []
+    carried: int | None = None
+    for position, (start, title) in enumerate(sections):
+        is_last = position + 1 == len(sections)
+        end = lines.line_count if is_last else sections[position + 1][0] - 1
+        begin = start if carried is None else carried
+        bare_heading = title is not None and (end == start or lines.weight(start + 1, end) == 0)
+        if bare_heading and not is_last:
+            carried = begin
+            continue
+        carried = None
+        chunks.extend(
+            _chunk(lines, first, last, ChunkKind.SECTION, title)
+            for first, last in _windows(lines, begin, end, config.max_weight)
+        )
+    return chunks
 
 
 def _windows(lines: LineIndex, first: int, last: int, max_weight: int) -> Iterator[tuple[int, int]]:

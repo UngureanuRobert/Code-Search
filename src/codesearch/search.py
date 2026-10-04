@@ -135,10 +135,16 @@ class Searcher:
 
     def hybrid(self, query: str, limit: int = 10, rerank: bool = False) -> list[Hit]:
         """All three modes fused, optionally reordered by the reranker."""
+        kind = classify(query)
         symbol_hits = self.symbol(query, _POOL)
+        if kind != "name":
+            # A lookalike match forgives a typo when the whole query is a name.
+            # Inside a sentence it would let any word that resembles some
+            # symbol vote in the fusion, so there only exact names count.
+            symbol_hits = [hit for hit in symbol_hits if hit.score >= _EXACT]
         fused = fuse([symbol_hits, self.keyword(query, _POOL), self.semantic(query, _POOL)])
 
-        if classify(query) == "name":
+        if kind == "name":
             # Someone who types exactly a name wants its definition. No model
             # is better at that than the symbol table, so exact matches lead.
             exact = [hit for hit in symbol_hits if hit.score >= _EXACT]
@@ -154,7 +160,13 @@ class Searcher:
         with self._engine.connect() as connection:
             rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
         texts = [
-            searchable_text(hit.path, hit.symbol, str(rows[hit.chunk_id]["text"])) for hit in hits
+            searchable_text(
+                hit.path,
+                hit.symbol,
+                str(rows[hit.chunk_id]["text"]),
+                section=hit.kind == "section",
+            )
+            for hit in hits
         ]
         scores = self._reranker.score(query, texts)
         ranked = sorted(zip(hits, scores, strict=True), key=lambda pair: pair[1], reverse=True)

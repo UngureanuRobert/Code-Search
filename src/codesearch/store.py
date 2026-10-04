@@ -128,6 +128,34 @@ def fetch_chunks(connection: Connection, chunk_ids: Sequence[str]) -> dict[str, 
     return {row.chunk_id: row._asdict() for row in result}
 
 
+def load_embeddings(
+    connection: Connection, model: str, hashes: Sequence[str]
+) -> dict[str, list[float]]:
+    """Vectors already computed by ``model`` for texts with these hashes."""
+    result = connection.execute(
+        text(
+            "SELECT text_hash, vector FROM embeddings "
+            "WHERE model = :model AND text_hash = ANY(:hashes)"
+        ),
+        {"model": model, "hashes": list(set(hashes))},
+    )
+    return {row.text_hash: list(row.vector) for row in result}
+
+
+def save_embeddings(
+    connection: Connection, model: str, vectors: Mapping[str, Sequence[float]]
+) -> None:
+    if not vectors:
+        return
+    connection.execute(
+        text(
+            "INSERT INTO embeddings (model, text_hash, vector) "
+            "VALUES (:model, :hash, CAST(:vector AS real[])) ON CONFLICT DO NOTHING"
+        ),
+        [{"model": model, "hash": key, "vector": list(value)} for key, value in vectors.items()],
+    )
+
+
 def find_symbol_span(
     connection: Connection, snapshot_id: int, path: str, qualname: str
 ) -> tuple[int, int] | None:

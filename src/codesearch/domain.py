@@ -119,13 +119,17 @@ class ChunkKind(StrEnum):
     TEXT = "text"
     """Produced by the line-based fallback for files without a grammar."""
 
+    SECTION = "section"
+    """A section of a document, from one heading to the next."""
+
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
     """A retrieval unit: a run of whole lines.
 
     ``symbol`` is the qualname of the definition this chunk is (DEFINITION) or
-    belongs to (PART). It is None for MODULE and TEXT chunks.
+    belongs to (PART). For a SECTION it is the trail of headings leading to
+    it (``Advanced > Timeouts``). It is None for MODULE and TEXT chunks.
     """
 
     span: Span

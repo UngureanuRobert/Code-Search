@@ -38,7 +38,7 @@ def assert_chunk_invariants(
 
         if chunk.kind in (ChunkKind.DEFINITION, ChunkKind.PART):
             assert chunk.symbol in qualnames
-        else:
+        elif chunk.kind is not ChunkKind.SECTION:  # a section's symbol is its heading trail
             assert chunk.symbol is None
 
         covered.update(range(span.start_line, span.end_line + 1))

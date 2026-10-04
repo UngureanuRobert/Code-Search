@@ -80,6 +80,6 @@ def test_stats_summarizes_a_commit(repo: RepoBuilder) -> None:
 
     assert result.exit_code == 0, result.output
     assert f"commit   {commit}" in result.output
-    assert "files    2 analyzed, 1 without a grammar, 1 with syntax errors" in result.output
+    assert "files    3 analyzed, 0 without a grammar, 1 with syntax errors" in result.output
     assert "class 1" in result.output
     assert "method 1" in result.output

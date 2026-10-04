@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from tree_sitter import Parser
 
-from codesearch.chunking import DEFAULT_CHUNKING, ChunkingConfig, chunk_lines, chunk_tree
+from codesearch.chunking import (
+    DEFAULT_CHUNKING,
+    ChunkingConfig,
+    chunk_lines,
+    chunk_markdown,
+    chunk_tree,
+)
 from codesearch.domain import FileAnalysis
-from codesearch.languages import get_language
+from codesearch.languages import MARKDOWN, get_language
 from codesearch.text import LineIndex
 
-ANALYZER_VERSION = 1
+ANALYZER_VERSION = 2
 """Bump whenever extraction or chunking changes what it produces.
 
 The result of ``analyze`` depends only on its arguments, so it can be cached
@@ -36,6 +42,11 @@ def analyze(
     if language is None:
         return FileAnalysis(
             language="text", symbols=(), imports=(), chunks=tuple(chunk_lines(lines, config))
+        )
+
+    if language == MARKDOWN:
+        return FileAnalysis(
+            language=MARKDOWN, symbols=(), imports=(), chunks=tuple(chunk_markdown(lines, config))
         )
 
     spec = get_language(language)
