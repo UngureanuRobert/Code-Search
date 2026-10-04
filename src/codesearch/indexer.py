@@ -1,20 +1,39 @@
-"""Indexing: one commit of a repository into PostgreSQL and Qdrant."""
+"""Indexing: bring a repository's index to a given commit.
+
+A repository has one index, in PostgreSQL and Qdrant, that moves from commit to
+commit. Moving it means finding the files whose content differs from what is
+indexed (by comparing git blob hashes), dropping what was derived from them,
+and deriving it again. Files that did not change are not read, parsed or
+embedded. Everything stored is a function of the commit's content alone, so
+the result is the same whether a commit is reached in one step or in many.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from qdrant_client import QdrantClient, models
 from sqlalchemy import Engine
 
 from codesearch import store
 from codesearch.analysis import analyze
-from codesearch.domain import Chunk, ChunkKind, FileAnalysis, Symbol
+from codesearch.domain import (
+    Chunk,
+    ChunkKind,
+    FileAnalysis,
+    Import,
+    Reference,
+    ReferenceKind,
+    Span,
+    Symbol,
+    SymbolKind,
+)
 from codesearch.gitrepo import GitRepo, TreeEntry
 from codesearch.graph import FileFacts, resolve
 from codesearch.languages import detect_language
@@ -26,8 +45,8 @@ SPARSE = "bm25"
 
 _MAX_FILE_BYTES = 1_000_000
 _BATCH = 32
-# Point ids are derived from what a chunk is, so indexing the same snapshot
-# twice addresses the same points instead of piling up duplicates.
+# A point's id is derived from where its chunk is, so indexing the same content
+# again addresses the same point instead of adding a duplicate.
 _NAMESPACE = uuid.UUID("3b0f1d52-7a52-4c53-9a0b-6f1f0e6d9c11")
 
 
@@ -36,8 +55,15 @@ class IndexReport:
     snapshot_id: int
     commit_sha: str
     files: int
-    symbols: int
+    """Files in the index after this run."""
+    analyzed: int
+    """Files that were new or changed, and so were parsed."""
+    removed: int
     chunks: int
+    """Chunks written in this run."""
+    embedded: int
+    """Of those, the ones whose embedding was computed rather than taken from the cache."""
+    edges: int
     seconds: float
 
 
@@ -79,19 +105,20 @@ def ensure_collection(qdrant: QdrantClient, collection: str, dimension: int) -> 
                 f"collection {collection!r} holds {existing}-dimensional vectors but the "
                 f"embedding model produces {dimension}; use another collection or recreate it"
             )
-        return
-    qdrant.create_collection(
-        collection_name=collection,
-        vectors_config={
-            DENSE: models.VectorParams(size=dimension, distance=models.Distance.COSINE)
-        },
-        sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
-    )
-    for field, schema in (
+    else:
+        qdrant.create_collection(
+            collection_name=collection,
+            vectors_config={
+                DENSE: models.VectorParams(size=dimension, distance=models.Distance.COSINE)
+            },
+            sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
+        )
+    for name, schema in (
         ("snapshot_id", models.PayloadSchemaType.INTEGER),
         ("repo", models.PayloadSchemaType.KEYWORD),
+        ("path", models.PayloadSchemaType.KEYWORD),
     ):
-        qdrant.create_payload_index(collection, field_name=field, field_schema=schema)
+        qdrant.create_payload_index(collection, field_name=name, field_schema=schema)
 
 
 def index_repository(
@@ -104,50 +131,101 @@ def index_repository(
     qdrant: QdrantClient,
     collection: str,
     echo: Callable[[str], None] = lambda message: None,
+    full: bool = False,
 ) -> IndexReport:
+    """Bring the index of ``repo_name`` to ``rev``.
+
+    Only files whose content changed since the indexed commit are processed,
+    unless ``full`` is set or the embedding model is not the one the index was
+    built with, in which case everything is rebuilt.
+    """
     started = time.perf_counter()
     git = GitRepo(repo_path)
     commit = git.resolve(rev)
+    entries = {
+        entry.path: entry
+        for entry in git.list_files(commit)
+        if detect_language(entry.path) is not None and entry.size <= _MAX_FILE_BYTES
+    }
+
+    with engine.connect() as connection:
+        snapshot = store.find_snapshot(connection, repo_name)
+        incremental = (
+            snapshot is not None and not full and snapshot.embedding_model == embedder.name
+        )
+        known = store.indexed_files(connection, snapshot.id) if snapshot and incremental else {}
+    changed = [path for path, entry in entries.items() if known.get(path) != entry.blob_sha]
+    removed = [path for path in known if path not in entries]
 
     analyzed: list[tuple[TreeEntry, FileAnalysis]] = []
     with git.blobs() as blobs:
-        for entry in git.list_files(commit):
-            language = detect_language(entry.path)
-            if language is None:
-                continue  # neither code with a grammar nor a document
-            if entry.size > _MAX_FILE_BYTES:
-                continue
-            source = blobs.read(entry.blob_sha)
-            if b"\0" in source:
-                continue  # binary content behind a text-looking name
-            analyzed.append((entry, analyze(source, language)))
-    echo(f"analyzed {len(analyzed)} files at {commit[:12]}")
+        for path in changed:
+            source = blobs.read(entries[path].blob_sha)
+            if b"\0" not in source:  # skip binary content behind a text-looking name
+                analyzed.append((entries[path], analyze(source, detect_language(path))))
+    echo(f"{len(changed)} files to process, {len(removed)} to remove, at {commit[:12]}")
 
     ensure_collection(qdrant, collection, embedder.dimension)
-
-    files: list[store.Row] = []
-    symbols: list[store.Row] = []
-    chunks: list[store.Row] = []
-    texts: list[str] = []
+    stale = [*changed, *removed] if incremental else None  # None: drop everything
+    rows = _Rows(repo_name)
     with engine.begin() as connection:
-        snapshot_id = store.create_snapshot(connection, repo_name, commit, embedder.name)
+        snapshot_id = store.open_snapshot(connection, repo_name, commit, embedder.name)
+        store.delete_paths(connection, snapshot_id, stale)
+        rows.fill(snapshot_id, analyzed)
+        for table, table_rows in rows.tables.items():
+            store.add_rows(connection, table, table_rows)
+        edges = _edge_rows(snapshot_id, store.load_graph_inputs(connection, snapshot_id))
+        store.replace_edges(connection, snapshot_id, edges)
+        total_files = len(store.indexed_files(connection, snapshot_id))
+
+    conditions: list[Any] = [
+        models.FieldCondition(key="repo", match=models.MatchValue(value=repo_name))
+    ]
+    if stale is not None:
+        conditions.append(models.FieldCondition(key="path", match=models.MatchAny(any=stale)))
+    if stale is None or stale:
+        qdrant.delete(
+            collection,
+            points_selector=models.FilterSelector(filter=models.Filter(must=conditions)),
+        )
+
+    embedded = _upsert_points(rows, snapshot_id, embedder, engine, qdrant, collection, echo)
+    return IndexReport(
+        snapshot_id=snapshot_id,
+        commit_sha=commit,
+        files=total_files,
+        analyzed=len(analyzed),
+        removed=len(removed),
+        chunks=len(rows.tables["chunks"]),
+        embedded=embedded,
+        edges=len(edges),
+        seconds=time.perf_counter() - started,
+    )
+
+
+class _Rows:
+    """The database rows, and the text to embed, for a set of analyzed files."""
+
+    def __init__(self, repo_name: str) -> None:
+        self.repo = repo_name
+        self.tables: dict[str, list[store.Row]] = {
+            name: [] for name in ("files", "symbols", "chunks", "imports", "refs")
+        }
+        self.texts: list[str] = []
+
+    def fill(self, snapshot_id: int, analyzed: Sequence[tuple[TreeEntry, FileAnalysis]]) -> None:
         for entry, analysis in analyzed:
-            files.append(
-                {
-                    "snapshot_id": snapshot_id,
-                    "path": entry.path,
-                    "blob_sha": entry.blob_sha,
-                    "language": analysis.language,
-                }
+            base = {"snapshot_id": snapshot_id, "path": entry.path}
+            self.tables["files"].append(
+                {**base, "blob_sha": entry.blob_sha, "language": analysis.language}
             )
             module = module_name(entry.path)
             by_qualname: dict[str, Symbol] = {}
             for symbol in analysis.symbols:
                 by_qualname.setdefault(symbol.qualname, symbol)
-                symbols.append(
+                self.tables["symbols"].append(
                     {
-                        "snapshot_id": snapshot_id,
-                        "path": entry.path,
+                        **base,
                         "name": symbol.name,
                         "qualname": symbol.qualname,
                         "fullname": f"{module}.{symbol.qualname}",
@@ -156,14 +234,37 @@ def index_repository(
                         "end_line": symbol.span.end_line,
                         "signature": symbol.signature,
                         "docstring": symbol.docstring,
+                        "bases": list(symbol.bases),
+                    }
+                )
+            for item in analysis.imports:
+                self.tables["imports"].append(
+                    {
+                        **base,
+                        "module": item.module,
+                        "name": item.name,
+                        "alias": item.alias,
+                        "level": item.level,
+                        "line": item.line,
+                        "scope": item.scope,
+                    }
+                )
+            for reference in analysis.references:
+                self.tables["refs"].append(
+                    {
+                        **base,
+                        "name": reference.name,
+                        "kind": reference.kind.value,
+                        "line": reference.line,
+                        "scope": reference.scope,
                     }
                 )
             for chunk in analysis.chunks:
-                chunks.append(_chunk_row(snapshot_id, entry.path, chunk))
+                self.tables["chunks"].append(self._chunk_row(snapshot_id, entry.path, chunk))
                 owner = by_qualname.get(chunk.symbol) if chunk.symbol else None
                 # A part has lost its `def` line; give it back as context.
                 signature = owner.signature if owner and chunk.kind is ChunkKind.PART else None
-                texts.append(
+                self.texts.append(
                     searchable_text(
                         entry.path,
                         chunk.symbol,
@@ -172,106 +273,124 @@ def index_repository(
                         section=chunk.kind is ChunkKind.SECTION,
                     )
                 )
-        store.add_rows(connection, "files", files)
-        store.add_rows(connection, "symbols", symbols)
-        store.add_rows(connection, "chunks", chunks)
-        edges = _edge_rows(snapshot_id, analyzed)
-        store.replace_edges(connection, snapshot_id, edges)
-    echo(f"resolved {len(edges)} references between definitions")
 
-    # Replace whatever an earlier run left in Qdrant for this exact commit.
-    qdrant.delete(
-        collection,
-        points_selector=models.FilterSelector(
-            filter=models.Filter(
-                must=[
-                    models.FieldCondition(key="repo", match=models.MatchValue(value=repo_name)),
-                    models.FieldCondition(key="commit", match=models.MatchValue(value=commit)),
-                ]
-            )
-        ),
-    )
+    def _chunk_row(self, snapshot_id: int, path: str, chunk: Chunk) -> store.Row:
+        return {
+            "id": uuid.uuid5(_NAMESPACE, f"{self.repo}:{path}:{chunk.span.start_line}"),
+            "snapshot_id": snapshot_id,
+            "path": path,
+            "start_line": chunk.span.start_line,
+            "end_line": chunk.span.end_line,
+            "kind": chunk.kind.value,
+            "symbol": chunk.symbol,
+            "text": chunk.text,
+        }
 
+
+def _upsert_points(
+    rows: _Rows,
+    snapshot_id: int,
+    embedder: Embedder,
+    engine: Engine,
+    qdrant: QdrantClient,
+    collection: str,
+    echo: Callable[[str], None],
+) -> int:
+    """Write the search points of the new chunks; returns how many had to be embedded."""
+    chunks, texts = rows.tables["chunks"], rows.texts
     # Embed only the texts that were never embedded before, and save each batch
     # as it completes so that an interrupted run loses at most one batch.
     hashes = [hashlib.sha256(text.encode()).hexdigest() for text in texts]
     with engine.connect() as connection:
-        vectors_by_hash = store.load_embeddings(connection, embedder.name, hashes)
-    missing = list(dict.fromkeys(h for h in hashes if h not in vectors_by_hash))
+        vectors = store.load_embeddings(connection, embedder.name, hashes)
+    missing = list(dict.fromkeys(key for key in hashes if key not in vectors))
     text_by_hash = dict(zip(hashes, texts, strict=True))
-    echo(f"{len(hashes) - sum(h in missing for h in hashes)} of {len(hashes)} chunks are cached")
     for start in range(0, len(missing), _BATCH):
-        batch_hashes = missing[start : start + _BATCH]
+        batch = missing[start : start + _BATCH]
         fresh = dict(
-            zip(
-                batch_hashes,
-                embedder.embed_documents([text_by_hash[h] for h in batch_hashes]),
-                strict=True,
-            )
+            zip(batch, embedder.embed_documents([text_by_hash[key] for key in batch]), strict=True)
         )
         with engine.begin() as connection:
             store.save_embeddings(connection, embedder.name, fresh)
-        vectors_by_hash.update(fresh)
+        vectors.update(fresh)
         echo(f"embedded {min(start + _BATCH, len(missing))}/{len(missing)} new chunks")
 
-    token_lists = [tokenize(text) for text in texts]
-    average_length = sum(map(len, token_lists)) / len(token_lists) if token_lists else 0.0
     for start in range(0, len(chunks), _BATCH):
-        batch = slice(start, start + _BATCH)
         points = []
-        for row, key, tokens in zip(chunks[batch], hashes[batch], token_lists[batch], strict=True):
-            dense = vectors_by_hash[key]
-            indices, values = document_vector(tokens, average_length)
-            payload = {key: row[key] for key in ("snapshot_id", "path", "start_line", "end_line")}
-            payload |= {"kind": row["kind"], "symbol": row["symbol"]}
-            payload |= {"repo": repo_name, "commit": commit}
+        for row, key, text in zip(
+            chunks[start : start + _BATCH],
+            hashes[start : start + _BATCH],
+            texts[start : start + _BATCH],
+            strict=True,
+        ):
+            indices, values = document_vector(tokenize(text))
+            payload = {
+                name: row[name]
+                for name in ("snapshot_id", "path", "start_line", "end_line", "kind", "symbol")
+            }
             points.append(
                 models.PointStruct(
                     id=str(row["id"]),
                     vector={
-                        DENSE: dense,
+                        DENSE: vectors[key],
                         SPARSE: models.SparseVector(indices=indices, values=values),
                     },
-                    payload=payload,
+                    payload={**payload, "repo": rows.repo},
                 )
             )
         qdrant.upsert(collection, points=points)
-
-    return IndexReport(
-        snapshot_id=snapshot_id,
-        commit_sha=commit,
-        files=len(files),
-        symbols=len(symbols),
-        chunks=len(chunks),
-        seconds=time.perf_counter() - started,
-    )
+    return len(missing)
 
 
-def build_graph(repo_path: Path, snapshot: store.Snapshot, engine: Engine) -> int:
-    """Resolve the reference graph of an indexed snapshot again; returns the number of edges.
+def rebuild_graph(snapshot_id: int, engine: Engine) -> int:
+    """Resolve the reference graph again from what is stored; returns the number of edges.
 
-    It needs no embedding and no search index, only parsing, so it takes
-    seconds. That makes it cheap to rerun whenever the resolution rules change.
+    It needs no parsing and no embedding, so it takes about a second. That
+    makes it cheap to rerun whenever the resolution rules change.
     """
-    git = GitRepo(repo_path)
-    analyzed: list[tuple[TreeEntry, FileAnalysis]] = []
-    with git.blobs() as blobs:
-        for entry in git.list_files(snapshot.commit_sha):
-            language = detect_language(entry.path)
-            if language is not None and entry.size <= _MAX_FILE_BYTES:
-                analyzed.append((entry, analyze(blobs.read(entry.blob_sha), language)))
-    rows = _edge_rows(snapshot.id, analyzed)
     with engine.begin() as connection:
-        store.replace_edges(connection, snapshot.id, rows)
-    return len(rows)
+        edges = _edge_rows(snapshot_id, store.load_graph_inputs(connection, snapshot_id))
+        store.replace_edges(connection, snapshot_id, edges)
+    return len(edges)
 
 
-def _edge_rows(snapshot_id: int, analyzed: list[tuple[TreeEntry, FileAnalysis]]) -> list[store.Row]:
-    facts = [
-        FileFacts(entry.path, analysis.symbols, analysis.imports, analysis.references)
-        for entry, analysis in analyzed
-        if analysis.references or analysis.symbols
-    ]
+def _edge_rows(
+    snapshot_id: int, inputs: Mapping[str, Mapping[str, Sequence[store.Row]]]
+) -> list[store.Row]:
+    facts = []
+    for path in sorted(inputs):
+        stored = inputs[path]
+        facts.append(
+            FileFacts(
+                path,
+                symbols=[
+                    Symbol(
+                        name=row["name"],
+                        qualname=row["qualname"],
+                        kind=SymbolKind(row["kind"]),
+                        span=Span(0, 0, row["start_line"], row["end_line"]),
+                        signature=row["signature"],
+                        bases=tuple(row["bases"]),
+                    )
+                    for row in stored["symbols"]
+                ],
+                imports=[
+                    Import(
+                        row["module"],
+                        row["name"],
+                        row["alias"],
+                        row["level"],
+                        row["line"],
+                        row["scope"],
+                    )
+                    for row in stored["imports"]
+                ],
+                references=[
+                    Reference(row["name"], ReferenceKind(row["kind"]), row["line"], row["scope"])
+                    for row in stored["refs"]
+                ],
+            )
+        )
     return [
         {
             "snapshot_id": snapshot_id,
@@ -285,17 +404,3 @@ def _edge_rows(snapshot_id: int, analyzed: list[tuple[TreeEntry, FileAnalysis]])
         }
         for edge in resolve(facts)
     ]
-
-
-def _chunk_row(snapshot_id: int, path: str, chunk: Chunk) -> store.Row:
-    key = f"{snapshot_id}:{path}:{chunk.span.start_line}"
-    return {
-        "id": uuid.uuid5(_NAMESPACE, key),
-        "snapshot_id": snapshot_id,
-        "path": path,
-        "start_line": chunk.span.start_line,
-        "end_line": chunk.span.end_line,
-        "kind": chunk.kind.value,
-        "symbol": chunk.symbol,
-        "text": chunk.text,
-    }

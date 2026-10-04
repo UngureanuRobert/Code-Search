@@ -137,8 +137,15 @@ NameOption = Annotated[str, typer.Option("--repo", help="Name the repository is 
 
 
 @app.command()
-def index(repo: RepoArgument, name: NameOption, rev: RevOption = "HEAD") -> None:
-    """Index one commit of a repository so that it can be searched."""
+def index(
+    repo: RepoArgument,
+    name: NameOption,
+    rev: RevOption = "HEAD",
+    full: Annotated[
+        bool, typer.Option("--full", help="Rebuild everything instead of only what changed.")
+    ] = False,
+) -> None:
+    """Bring a repository's index to a commit, processing only the files that changed."""
     from qdrant_client import QdrantClient
 
     from codesearch import store
@@ -158,12 +165,15 @@ def index(repo: RepoArgument, name: NameOption, rev: RevOption = "HEAD") -> None
             qdrant=QdrantClient(url=settings.qdrant_url),
             collection=settings.qdrant_collection,
             echo=typer.echo,
+            full=full,
         )
     except GitError as error:
         _fail(str(error))
     typer.echo(
-        f"indexed {report.files} files, {report.symbols} symbols, "
-        f"{report.chunks} chunks in {report.seconds:.0f}s"
+        f"index at {report.commit_sha[:12]}: {report.files} files "
+        f"({report.analyzed} processed, {report.removed} removed), "
+        f"{report.chunks} chunks written ({report.embedded} embedded), "
+        f"{report.edges} graph edges, in {report.seconds:.1f}s"
     )
 
 
@@ -300,8 +310,8 @@ def impact(
         int, typer.Option(min=1, max=10, help="How many steps of callers to follow.")
     ] = 3,
     rebuild: Annotated[
-        Path | None, typer.Option(help="Path to the repository: resolve the graph again first.")
-    ] = None,
+        bool, typer.Option("--rebuild", help="Resolve the graph again from the stored references.")
+    ] = False,
 ) -> None:
     """List what uses a definition, directly or through other definitions.
 
@@ -309,15 +319,15 @@ def impact(
     """
     from codesearch import store
     from codesearch.graph import Edge, dependents
-    from codesearch.indexer import build_graph
+    from codesearch.indexer import rebuild_graph
 
     engine = store.get_engine()
     with engine.connect() as connection:
         snapshot = store.find_snapshot(connection, name)
     if snapshot is None:
         _fail(f"{name!r} is not indexed")
-    if rebuild is not None:
-        typer.echo(f"resolved {build_graph(rebuild, snapshot, engine)} references")
+    if rebuild:
+        typer.echo(f"resolved {rebuild_graph(snapshot.id, engine)} references")
     with engine.connect() as connection:
         targets = store.find_definitions(connection, snapshot.id, symbol)
         rows = store.load_edges(connection, snapshot.id)

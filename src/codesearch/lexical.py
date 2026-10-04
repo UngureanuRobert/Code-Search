@@ -42,7 +42,16 @@ def _index(token: str) -> int:
     return zlib.crc32(token.encode())
 
 
-def document_vector(tokens: Iterable[str], average_length: float) -> tuple[list[int], list[float]]:
+# BM25 compares a document's length with the average length. Using the real
+# average would make every stored vector depend on every other document, so
+# changing one file would silently change the weights of all the others. A
+# fixed reference keeps a chunk's vector a function of that chunk alone.
+REFERENCE_LENGTH = 256.0
+
+
+def document_vector(
+    tokens: Iterable[str], average_length: float = REFERENCE_LENGTH
+) -> tuple[list[int], list[float]]:
     """BM25 term weights for one document, without the IDF factor.
 
     Qdrant applies IDF itself at query time (the collection is created with

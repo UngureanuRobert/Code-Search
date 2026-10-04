@@ -39,26 +39,65 @@ def find_snapshot(connection: Connection, repo: str) -> Snapshot | None:
     return Snapshot(*row) if row else None
 
 
-def create_snapshot(connection: Connection, repo: str, commit_sha: str, model: str) -> int:
-    """Start a snapshot, replacing an earlier index of the same commit."""
-    connection.execute(
-        text("DELETE FROM snapshots WHERE repo = :repo AND commit_sha = :commit"),
-        {"repo": repo, "commit": commit_sha},
-    )
+def open_snapshot(connection: Connection, repo: str, commit_sha: str, model: str) -> int:
+    """Point the repository's index at ``commit_sha``, creating it on first use."""
     return int(
         connection.execute(
             text(
                 "INSERT INTO snapshots (repo, commit_sha, embedding_model) "
-                "VALUES (:repo, :commit, :model) RETURNING id"
+                "VALUES (:repo, :commit, :model) "
+                "ON CONFLICT (repo) DO UPDATE SET commit_sha = EXCLUDED.commit_sha, "
+                "embedding_model = EXCLUDED.embedding_model, created_at = now() "
+                "RETURNING id"
             ),
             {"repo": repo, "commit": commit_sha, "model": model},
         ).scalar_one()
     )
 
 
+_FILE_TABLES = ("files", "symbols", "chunks", "imports", "refs")
+
+
+def indexed_files(connection: Connection, snapshot_id: int) -> dict[str, str]:
+    """path -> blob SHA of every file currently in the index."""
+    result = connection.execute(
+        text("SELECT path, blob_sha FROM files WHERE snapshot_id = :snapshot"),
+        {"snapshot": snapshot_id},
+    )
+    return {row.path: row.blob_sha for row in result}
+
+
+def delete_paths(connection: Connection, snapshot_id: int, paths: Sequence[str] | None) -> None:
+    """Drop everything derived from ``paths``; None drops the whole index of the snapshot."""
+    for table in _FILE_TABLES:
+        if paths is None:
+            statement = f"DELETE FROM {table} WHERE snapshot_id = :snapshot"
+        else:
+            statement = f"DELETE FROM {table} WHERE snapshot_id = :snapshot AND path = ANY(:paths)"
+        connection.execute(text(statement), {"snapshot": snapshot_id, "paths": list(paths or ())})
+
+
+def load_graph_inputs(connection: Connection, snapshot_id: int) -> dict[str, dict[str, list[Row]]]:
+    """Per path, the stored symbols, imports and references: what graph resolution reads."""
+    queries = {
+        "symbols": "SELECT path, name, qualname, kind, start_line, end_line, signature, bases "
+        "FROM symbols WHERE snapshot_id = :snapshot ORDER BY path, start_line, id",
+        "imports": "SELECT path, module, name, alias, level, line, scope "
+        "FROM imports WHERE snapshot_id = :snapshot ORDER BY path, line",
+        "refs": "SELECT path, name, kind, line, scope "
+        "FROM refs WHERE snapshot_id = :snapshot ORDER BY path, line",
+    }
+    by_path: dict[str, dict[str, list[Row]]] = {}
+    for table, query in queries.items():
+        for row in connection.execute(text(query), {"snapshot": snapshot_id}):
+            entry = by_path.setdefault(row.path, {"symbols": [], "imports": [], "refs": []})
+            entry[table].append(row._asdict())
+    return by_path
+
+
 def add_rows(connection: Connection, table: str, rows: Sequence[Row]) -> None:
     """Insert ``rows`` into one of the index tables. Column names come from the row keys."""
-    if table not in ("files", "symbols", "chunks", "edges"):
+    if table not in (*_FILE_TABLES, "edges"):
         raise ValueError(f"unknown table: {table}")
     if not rows:
         return
