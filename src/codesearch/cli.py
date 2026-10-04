@@ -236,6 +236,59 @@ def evaluate_benchmark(
         output.write_text(report, encoding="utf-8")
 
 
+@app.command()
+def ask(
+    question: Annotated[str, typer.Argument(help="A question about the repository.")],
+    name: NameOption,
+    sources: Annotated[
+        int, typer.Option(min=1, max=20, help="How many search results the model is given.")
+    ] = 8,
+) -> None:
+    """Answer a question about an indexed repository, citing file and lines."""
+    import anthropic
+
+    from codesearch import store
+    from codesearch.answering import answer_question, number_sources
+    from codesearch.config import get_settings
+
+    settings = get_settings()
+    hits = _open_searcher(name, with_reranker=True).hybrid(question, sources, rerank=True)
+    with store.get_engine().connect() as connection:
+        rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
+    numbered = number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
+
+    key = settings.anthropic_api_key
+    try:
+        # Without a key in the settings, the SDK looks for credentials on its own.
+        client = anthropic.Anthropic(api_key=key.get_secret_value() if key else None)
+        answer = answer_question(question, numbered, client=client, model=settings.answer_model)
+    except anthropic.AuthenticationError:
+        _fail("the Anthropic API key is missing or not valid; set ANTHROPIC_API_KEY in .env")
+    except anthropic.RateLimitError:
+        _fail("the Anthropic API is rate limiting this key; try again in a minute")
+    except anthropic.APIStatusError as error:
+        _fail(f"the Anthropic API returned an error (HTTP {error.status_code})")
+    except anthropic.APIConnectionError:
+        _fail("could not reach the Anthropic API; check the network connection")
+    except anthropic.AnthropicError as error:
+        _fail(f"could not call the Anthropic API: {error}")
+
+    typer.echo(answer.text)
+    typer.echo()
+    if not answer.answered:
+        typer.echo("note: the retrieved sources did not support a full answer")
+    if answer.rejected:
+        typer.echo(f"note: dropped citations that match no source: {list(answer.rejected)}")
+    if answer.citations:
+        typer.echo("Sources")
+        for source in answer.citations:
+            hit = source.hit
+            location = f"{hit.path}:{hit.start_line}-{hit.end_line}"
+            typer.echo(f"  [{source.number}] {location}  {hit.symbol or ''}".rstrip())
+        typer.echo()
+    typer.echo(f"{answer.model}, {answer.input_tokens} tokens in, {answer.output_tokens} out")
+
+
 def _open_searcher(repo_name: str, with_reranker: bool) -> Searcher:
     from qdrant_client import QdrantClient
 

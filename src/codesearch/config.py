@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +30,11 @@ class Settings(BaseSettings):
     qdrant_collection: str = "chunks"
     embedding_model: str = "Alibaba-NLP/gte-modernbert-base"
     reranker_model: str = "Alibaba-NLP/gte-reranker-modernbert-base"
+
+    answer_model: str = "claude-opus-5-5"
+    # Read under its usual name, without the prefix: it is the variable the
+    # Anthropic SDK itself looks for. SecretStr keeps it out of logs and reprs.
+    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
 
 
 @lru_cache

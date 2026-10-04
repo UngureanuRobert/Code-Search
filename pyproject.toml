@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.0",
+    "anthropic>=1.11.0",
     "fastapi>=0.142.2",
     # 0.26.0 corrupts memory when Point.row/.column are read (see docs/adr/0002).
     "psycopg[binary]>=3.3.6",
