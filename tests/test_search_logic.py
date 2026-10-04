@@ -130,3 +130,45 @@ def test_module_names_and_searchable_text() -> None:
     assert searchable_text("a/b.py", "K.m", "return 1\n", "def m(self)") == (
         "path: a/b.py\nsymbol: K.m\ndef m(self)\nreturn 1\n"
     )
+
+
+def test_answers_are_scored_by_what_they_cite() -> None:
+    from codesearch.answering import Answer, number_sources
+    from codesearch.evaluation import Question, evaluate_answers, render_answer_report
+
+    questions = [
+        Question("q1", "x", "one", ("a.py::f",)),
+        Question("q2", "x", "two", ("a.py::g",)),
+        Question("q3", "x", "three", ("a.py::h",)),
+    ]
+    targets = {
+        "q1": [Target("a.py", 1, 2, "f")],
+        "q2": [Target("a.py", 3, 4, "g")],
+        "q3": [Target("a.py", 5, 6, "h")],
+    }
+    right = {"one": "f", "two": "g", "three": "zzz"}  # retrieval misses the third
+
+    def retrieve(text: str):  # type: ignore[no-untyped-def]
+        hits = [
+            hit("1", lines=(50, 60), symbol=right[text]),
+            hit("2", lines=(70, 80), symbol="other"),
+        ]
+        return number_sources(hits, ["code", "code"])
+
+    def answer(text: str, sources):  # type: ignore[no-untyped-def]
+        if text == "one":  # cites the correct source
+            return Answer("ok [1]", True, (sources[0],), (), "m", 100, 10)
+        if text == "two":  # answers, but from the wrong source
+            return Answer("ok [2]", True, (sources[1],), (9,), "m", 100, 10)
+        return Answer("not enough", False, (), (), "m", 100, 10)
+
+    records = evaluate_answers(questions, targets, retrieve, answer)
+
+    assert [r.retrieved for r in records] == [True, True, False]
+    assert [r.answered for r in records] == [True, True, False]
+    assert [r.cited_correctly for r in records] == [True, False, False]
+    report = render_answer_report("t", records, input_price=4.0, output_price=20.0)
+    assert "| Citation accuracy: answers that cite a correct source | 50.0% (1/2) |" in report
+    assert "| When no correct source was retrieved: declined to answer | 100.0% (1/1) |" in report
+    assert "| Citations that matched no source | 1 |" in report
+    assert "| Cost | $0.00 |" in report

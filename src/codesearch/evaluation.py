@@ -12,6 +12,7 @@ from pathlib import Path
 from sqlalchemy import Connection
 
 from codesearch import store
+from codesearch.answering import Answer, Source
 from codesearch.search import Hit
 
 Search = Callable[[str], list[Hit]]
@@ -164,4 +165,93 @@ def render_report(
             f"{result.recall_by_category[category]:.0%}" for result in results.values()
         )
         lines.append(f"| {category} | {count} | {cells} |")
+    return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerRecord:
+    """How one question fared once an LLM wrote the answer."""
+
+    id: str
+    category: str
+    retrieved: bool
+    """A correct source was among those given to the model."""
+    answered: bool
+    cited_correctly: bool
+    """The answer cites at least one correct source."""
+    rejected: int
+    """Citations that matched no source and were dropped."""
+    input_tokens: int
+    output_tokens: int
+
+
+def evaluate_answers(
+    questions: Sequence[Question],
+    targets: Mapping[str, Sequence[Target]],
+    retrieve: Callable[[str], Sequence[Source]],
+    answer: Callable[[str, Sequence[Source]], Answer],
+    on_record: Callable[[AnswerRecord], None] = lambda record: None,
+) -> list[AnswerRecord]:
+    """Answer every question and check what each answer cites."""
+    records = []
+    for question in questions:
+        sources = retrieve(question.text)
+        result = answer(question.text, sources)
+        expected = targets[question.id]
+        record = AnswerRecord(
+            id=question.id,
+            category=question.category,
+            retrieved=any(is_hit(source.hit, target) for source in sources for target in expected),
+            answered=result.answered,
+            cited_correctly=any(
+                is_hit(source.hit, target) for source in result.citations for target in expected
+            ),
+            rejected=len(result.rejected),
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+        )
+        records.append(record)
+        on_record(record)
+    return records
+
+
+def _share(part: int, whole: int) -> str:
+    return f"{part / whole:.1%} ({part}/{whole})" if whole else "n/a"
+
+
+def render_answer_report(
+    title: str, records: Sequence[AnswerRecord], input_price: float, output_price: float
+) -> str:
+    """The answer evaluation as Markdown. Prices are dollars per million tokens."""
+    answered = [record for record in records if record.answered]
+    found = [record for record in records if record.retrieved]
+    missing = [record for record in records if not record.retrieved]
+    tokens_in = sum(record.input_tokens for record in records)
+    tokens_out = sum(record.output_tokens for record in records)
+    cost = (tokens_in * input_price + tokens_out * output_price) / 1_000_000
+    rows = [
+        ("Questions", str(len(records))),
+        ("Answered", _share(len(answered), len(records))),
+        (
+            "Citation accuracy: answers that cite a correct source",
+            _share(sum(record.cited_correctly for record in answered), len(answered)),
+        ),
+        (
+            "End to end: questions answered with a correct citation",
+            _share(sum(record.cited_correctly for record in records), len(records)),
+        ),
+        (
+            "When a correct source was retrieved: answered and cited it",
+            _share(sum(record.cited_correctly for record in found), len(found)),
+        ),
+        (
+            "When no correct source was retrieved: declined to answer",
+            _share(sum(not record.answered for record in missing), len(missing)),
+        ),
+        ("Citations that matched no source", str(sum(record.rejected for record in records))),
+        ("Tokens in / out", f"{tokens_in:,} / {tokens_out:,}"),
+        ("Cost", f"${cost:.2f}"),
+    ]
+    lines = [f"# {title}", "", "| Measure | Value |", "|---|---:|"]
+    lines += [f"| {name} | {value} |" for name, value in rows]
     return "\n".join(lines) + "\n"
