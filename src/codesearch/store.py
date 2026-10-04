@@ -58,7 +58,7 @@ def create_snapshot(connection: Connection, repo: str, commit_sha: str, model: s
 
 def add_rows(connection: Connection, table: str, rows: Sequence[Row]) -> None:
     """Insert ``rows`` into one of the index tables. Column names come from the row keys."""
-    if table not in ("files", "symbols", "chunks"):
+    if table not in ("files", "symbols", "chunks", "edges"):
         raise ValueError(f"unknown table: {table}")
     if not rows:
         return
@@ -187,3 +187,47 @@ def find_text_line(
             if needle in line:
                 return int(row.start_line) + offset, row.symbol
     return None
+
+
+def replace_edges(connection: Connection, snapshot_id: int, rows: Sequence[Row]) -> None:
+    """Swap in a freshly resolved graph for a snapshot."""
+    connection.execute(
+        text("DELETE FROM edges WHERE snapshot_id = :snapshot"), {"snapshot": snapshot_id}
+    )
+    add_rows(connection, "edges", rows)
+
+
+def load_edges(connection: Connection, snapshot_id: int) -> list[Row]:
+    result = connection.execute(
+        text(
+            "SELECT source_path, source_qualname, target_path, target_qualname, "
+            "kind, confidence, line FROM edges WHERE snapshot_id = :snapshot"
+        ),
+        {"snapshot": snapshot_id},
+    )
+    return [row._asdict() for row in result]
+
+
+def find_definitions(connection: Connection, snapshot_id: int, name: str) -> list[tuple[str, str]]:
+    """(path, qualname) of every definition a dotted or bare name can refer to, with its members.
+
+    A class brings its methods along: changing a class affects whoever uses any of them.
+    """
+    result = connection.execute(
+        text(
+            """
+            WITH picked AS (
+                SELECT path, qualname FROM symbols
+                WHERE snapshot_id = :snapshot AND kind <> 'variable'
+                  AND (fullname = :name OR right(fullname, length(:name) + 1) = '.' || :name)
+            )
+            SELECT DISTINCT s.path, s.qualname FROM symbols s JOIN picked p ON s.path = p.path
+            WHERE s.snapshot_id = :snapshot AND s.kind <> 'variable'
+              AND (s.qualname = p.qualname
+                   OR left(s.qualname, length(p.qualname) + 1) = p.qualname || '.')
+            ORDER BY s.path, s.qualname
+            """
+        ),
+        {"snapshot": snapshot_id, "name": name},
+    )
+    return [(row.path, row.qualname) for row in result]

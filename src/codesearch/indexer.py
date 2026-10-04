@@ -16,6 +16,7 @@ from codesearch import store
 from codesearch.analysis import analyze
 from codesearch.domain import Chunk, ChunkKind, FileAnalysis, Symbol
 from codesearch.gitrepo import GitRepo, TreeEntry
+from codesearch.graph import FileFacts, resolve
 from codesearch.languages import detect_language
 from codesearch.lexical import document_vector, tokenize
 from codesearch.models import Embedder
@@ -174,6 +175,9 @@ def index_repository(
         store.add_rows(connection, "files", files)
         store.add_rows(connection, "symbols", symbols)
         store.add_rows(connection, "chunks", chunks)
+        edges = _edge_rows(snapshot_id, analyzed)
+        store.replace_edges(connection, snapshot_id, edges)
+    echo(f"resolved {len(edges)} references between definitions")
 
     # Replace whatever an earlier run left in Qdrant for this exact commit.
     qdrant.delete(
@@ -241,6 +245,46 @@ def index_repository(
         chunks=len(chunks),
         seconds=time.perf_counter() - started,
     )
+
+
+def build_graph(repo_path: Path, snapshot: store.Snapshot, engine: Engine) -> int:
+    """Resolve the reference graph of an indexed snapshot again; returns the number of edges.
+
+    It needs no embedding and no search index, only parsing, so it takes
+    seconds. That makes it cheap to rerun whenever the resolution rules change.
+    """
+    git = GitRepo(repo_path)
+    analyzed: list[tuple[TreeEntry, FileAnalysis]] = []
+    with git.blobs() as blobs:
+        for entry in git.list_files(snapshot.commit_sha):
+            language = detect_language(entry.path)
+            if language is not None and entry.size <= _MAX_FILE_BYTES:
+                analyzed.append((entry, analyze(blobs.read(entry.blob_sha), language)))
+    rows = _edge_rows(snapshot.id, analyzed)
+    with engine.begin() as connection:
+        store.replace_edges(connection, snapshot.id, rows)
+    return len(rows)
+
+
+def _edge_rows(snapshot_id: int, analyzed: list[tuple[TreeEntry, FileAnalysis]]) -> list[store.Row]:
+    facts = [
+        FileFacts(entry.path, analysis.symbols, analysis.imports, analysis.references)
+        for entry, analysis in analyzed
+        if analysis.references or analysis.symbols
+    ]
+    return [
+        {
+            "snapshot_id": snapshot_id,
+            "source_path": edge.source[0],
+            "source_qualname": edge.source[1],
+            "target_path": edge.target[0],
+            "target_qualname": edge.target[1],
+            "kind": edge.kind,
+            "confidence": edge.confidence,
+            "line": edge.line,
+        }
+        for edge in resolve(facts)
+    ]
 
 
 def _chunk_row(snapshot_id: int, path: str, chunk: Chunk) -> store.Row:

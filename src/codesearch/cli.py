@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NoReturn
 
@@ -287,6 +288,140 @@ def ask(
             typer.echo(f"  [{source.number}] {location}  {hit.symbol or ''}".rstrip())
         typer.echo()
     typer.echo(f"{answer.model}, {answer.input_tokens} tokens in, {answer.output_tokens} out")
+
+
+@app.command()
+def impact(
+    symbol: Annotated[
+        str, typer.Argument(help="A definition: `Client.send`, `get_environment_proxies`.")
+    ],
+    name: NameOption,
+    depth: Annotated[
+        int, typer.Option(min=1, max=10, help="How many steps of callers to follow.")
+    ] = 3,
+    rebuild: Annotated[
+        Path | None, typer.Option(help="Path to the repository: resolve the graph again first.")
+    ] = None,
+) -> None:
+    """List what uses a definition, directly or through other definitions.
+
+    With --depth 1 this answers "who uses this?"; deeper, "what could break if I change it?".
+    """
+    from codesearch import store
+    from codesearch.graph import Edge, dependents
+    from codesearch.indexer import build_graph
+
+    engine = store.get_engine()
+    with engine.connect() as connection:
+        snapshot = store.find_snapshot(connection, name)
+    if snapshot is None:
+        _fail(f"{name!r} is not indexed")
+    if rebuild is not None:
+        typer.echo(f"resolved {build_graph(rebuild, snapshot, engine)} references")
+    with engine.connect() as connection:
+        targets = store.find_definitions(connection, snapshot.id, symbol)
+        rows = store.load_edges(connection, snapshot.id)
+    if not targets:
+        _fail(f"no definition named {symbol!r}")
+    files = sorted({path for path, _ in targets})
+    if len(files) > 1:
+        typer.echo(f"note: {symbol!r} is defined in {len(files)} files; all are included: {files}")
+
+    edges = [
+        Edge(
+            (row["source_path"], row["source_qualname"]),
+            (row["target_path"], row["target_qualname"]),
+            row["kind"],
+            row["confidence"],
+            row["line"],
+        )
+        for row in rows
+    ]
+    found = dependents(edges, targets, depth)
+    if not found:
+        typer.echo("nothing in the repository was found to use it")
+    for item in found:
+        path, qualname = item.node
+        via = f"  via {item.via[1]}" if item.depth > 1 else ""
+        typer.echo(f"  {item.depth}  {item.confidence:<9}  {path}::{qualname}{via}")
+    guesses = sum(item.confidence == "name" for item in found)
+    if guesses:
+        typer.echo(f"{guesses} of {len(found)} rest on a name match alone and may be wrong")
+
+
+@app.command("eval-answers")
+def evaluate_answer_quality(
+    benchmark: Annotated[Path, typer.Argument(help="TOML file of questions and expected sources.")],
+    name: NameOption,
+    output: Annotated[
+        Path, typer.Option(help="Report file; a .jsonl with every record goes next to it.")
+    ],
+    sources: Annotated[int, typer.Option(min=1, max=20)] = 8,
+) -> None:
+    """Have the model answer every question of a benchmark and check what it cites.
+
+    This calls the paid API once per question.
+    """
+    import dataclasses
+    import json
+
+    import anthropic
+
+    from codesearch import store
+    from codesearch.answering import Answer, Source, answer_question, number_sources
+    from codesearch.config import get_settings
+    from codesearch.evaluation import (
+        AnswerRecord,
+        evaluate_answers,
+        load_questions,
+        render_answer_report,
+        resolve_targets,
+    )
+
+    settings = get_settings()
+    questions = load_questions(benchmark)
+    searcher = _open_searcher(name, with_reranker=True)
+    engine = store.get_engine()
+    with engine.connect() as connection:
+        snapshot = store.find_snapshot(connection, name)
+        assert snapshot is not None
+        targets = {q.id: resolve_targets(connection, snapshot.id, q) for q in questions}
+    key = settings.anthropic_api_key
+    client = anthropic.Anthropic(api_key=key.get_secret_value() if key else None)
+
+    def retrieve(question: str) -> list[Source]:
+        hits = searcher.hybrid(question, sources, rerank=True)
+        with engine.connect() as connection:
+            rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
+        return number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
+
+    def answer(question: str, given: Sequence[Source]) -> Answer:
+        try:
+            return answer_question(question, given, client=client, model=settings.answer_model)
+        except anthropic.APIError as error:
+            # One failed call must not lose an hour of paid work: record it and go on.
+            return Answer(f"API error: {type(error).__name__}", False, (), (), "-", 0, 0)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.with_suffix(".jsonl").open("w", encoding="utf-8") as log:
+
+        def keep(record: AnswerRecord) -> None:
+            log.write(json.dumps(dataclasses.asdict(record)) + "\n")
+            log.flush()
+            state = "cited correctly" if record.cited_correctly else "NOT cited correctly"
+            typer.echo(f"{record.id}: {state}")
+
+        records = evaluate_answers(questions, targets, retrieve, answer, keep)
+
+    # Dollars per million tokens for the default model; change both if the model changes.
+    report = render_answer_report(
+        f"Answers for {name} at {snapshot.commit_sha[:12]} ({settings.answer_model})",
+        records,
+        input_price=4.0,
+        output_price=20.0,
+    )
+    typer.echo("\n" + report)
+    output.write_text(report, encoding="utf-8")
 
 
 def _open_searcher(repo_name: str, with_reranker: bool) -> Searcher:

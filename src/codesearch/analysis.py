@@ -15,7 +15,7 @@ from codesearch.domain import FileAnalysis
 from codesearch.languages import MARKDOWN, get_language
 from codesearch.text import LineIndex
 
-ANALYZER_VERSION = 2
+ANALYZER_VERSION = 3
 """Bump whenever extraction or chunking changes what it produces.
 
 The result of ``analyze`` depends only on its arguments, so it can be cached
@@ -52,7 +52,7 @@ def analyze(
     spec = get_language(language)
     tree = Parser(spec.grammar).parse(source)
     root = tree.root_node
-    symbols, imports = spec.extractor.extract(root, lines)
+    symbols, imports, references = spec.extractor.extract(root, lines)
     chunks = chunk_tree(root, lines, symbols, spec.comment_types, config)
     return FileAnalysis(
         language=spec.name,
@@ -60,4 +60,5 @@ def analyze(
         imports=tuple(imports),
         chunks=tuple(chunks),
         has_syntax_errors=root.has_error,
+        references=tuple(references),
     )

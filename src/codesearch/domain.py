@@ -106,6 +106,28 @@ class Import:
         return self.module.partition(".")[0]
 
 
+class ReferenceKind(StrEnum):
+    CALL = "call"
+    INHERIT = "inherit"
+    DECORATE = "decorate"
+
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    """A use of a name, exactly as written: ``self.send``, ``httpx.get``, ``Base``.
+
+    Nothing is resolved here. What the name refers to depends on other files,
+    so that is worked out later, for a whole snapshot (see ``codesearch.graph``).
+    ``scope`` is the qualname of the definition the use appears in, or None
+    at module level.
+    """
+
+    name: str
+    kind: ReferenceKind
+    line: int
+    scope: str | None = None
+
+
 class ChunkKind(StrEnum):
     DEFINITION = "definition"
     """Exactly one complete class or function, plus any comment directly above it."""
@@ -147,3 +169,4 @@ class FileAnalysis:
     imports: tuple[Import, ...]
     chunks: tuple[Chunk, ...]
     has_syntax_errors: bool = False
+    references: tuple[Reference, ...] = ()
