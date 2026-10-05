@@ -71,6 +71,34 @@ $ codesearch changes "When was the proxies argument deprecated?" --repo httpx
 $ codesearch changes Client.send --repo httpx      # the history of one definition
 ```
 
+### On a rented GPU
+
+On a laptop CPU the two models are the slow part: indexing httpx took 49
+minutes, and Django would take most of a day. [docs/runpod.md](docs/runpod.md)
+is every step from no account to a large repository indexed and searchable in
+the browser, on a rented GPU. One command installs everything on the machine
+(`deploy/runpod/pod.sh setup`), and it ends with `codesearch device`, which
+says where the models will run and proves the GPU works before any time is
+spent on it.
+
+What has been run, and what has not:
+
+- `dev/pod-check.sh` follows the guide in a plain Ubuntu container, with the
+  CPU build of PyTorch: install, the whole test suite against the services
+  the script installed, index, history, a question of each kind, and a
+  restart that has to find its data.
+- The GPU build installs through the same script on a machine without a GPU;
+  told to use the GPU anyway, every command refuses instead of running at CPU
+  speed.
+- Django (2,941 files, 34,970 commits) was indexed with a stand-in for the
+  embedding model, to see that everything else holds at that size: the index
+  in 150 s (36,377 chunks, 104,085 graph edges), the history in 20 minutes,
+  both stores in agreement afterwards, and a search without the reranker in
+  150 ms. It also showed that indexing held every vector in memory at once,
+  which a small repository hides; vectors are now read back a batch at a time.
+- The models running on a GPU is the one thing not run: the development
+  machine has none.
+
 ## Results so far
 
 All on `encode/httpx` at tag 0.28.1: 89 files, 1,425 symbols, 1,512 chunks.
@@ -461,6 +489,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 9 | Web page, time per stage, Docker image | done |
 | 10 | Hardening: safe writes to both stores, one indexer per repository, push order, `verify` | done |
 | 11 | Better results: test files left out of the combined search; calls on a variable resolved through what it holds | done |
+| 12 | Running on a rented GPU: device setting, GPU build of PyTorch, an install script for a machine without Docker, a step-by-step guide | done, except on a real GPU |
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.
@@ -477,6 +506,13 @@ $ uv run ruff format .    # format
 $ uv run mypy             # strict type checking
 $ uv run pre-commit install   # optional: run the checks before every commit
 ```
+
+`uv sync` installs the CPU build of PyTorch, which is all a machine without a
+GPU can use and a fraction of the size. With an NVIDIA GPU it is
+`uv sync --no-default-groups --group gpu --group dev`, and from then on
+`uv run --no-sync`, or `uv run` puts the default build back. `CODESEARCH_DEVICE`
+chooses where the models run: `auto` (the default), `cpu`, or `cuda`, which
+fails if the GPU cannot be used.
 
 The web page is in `web/` and needs [Node.js](https://nodejs.org/):
 
@@ -544,6 +580,8 @@ src/codesearch/
 web/              the page: React and TypeScript, built with Vite
 migrations/       database schema, one hand-written SQL step per change
 benchmarks/       question sets and the reports they produced
+deploy/runpod/    install and run everything on a rented GPU machine that has no Docker
+dev/              a VM that runs Docker, and scripts that follow the README and the GPU guide from zero
 tests/
   invariants.py   properties every chunking must satisfy
 docs/adr/         architecture decision records

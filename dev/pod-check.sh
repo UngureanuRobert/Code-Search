@@ -37,13 +37,23 @@ docker volume create "$volume" >/dev/null
 
 # Run a script, given on standard input, as root in a fresh container.
 pod() {
-  docker run --rm --interactive \
+  { cat <<'PRELUDE'; cat; } | docker run --rm --interactive \
     --volume "$volume:/workspace" \
     --volume "$source_repo:/src:ro" \
     --env CODESEARCH_TORCH="$TORCH" \
     --env CODESEARCH_DEVICE=auto \
     --env SAMPLE="$SAMPLE" --env NAME="$NAME" \
     "ubuntu:$UBUNTU" bash -euo pipefail -s
+# The installation has to succeed and, beyond that, run nothing that is not
+# there: a shell carries on after "command not found" unless it is told not to.
+setup() {
+  /workspace/codesearch/deploy/runpod/pod.sh setup 2>&1 | tee /tmp/setup.log
+  if grep --quiet "command not found" /tmp/setup.log; then
+    echo "FAILED: the installation ran a command that does not exist" >&2
+    exit 1
+  fi
+}
+PRELUDE
 }
 
 printf '\n#### First start of the pod: install, test, index, ask\n'
@@ -55,7 +65,7 @@ git config --global --add safe.directory '*'
 git clone --quiet /src /workspace/codesearch
 cd /workspace/codesearch
 
-deploy/runpod/pod.sh setup
+setup
 . /workspace/codesearch-data/env.sh
 
 step() { printf '\n== %s\n' "$*"; }
@@ -117,7 +127,7 @@ if command -v psql >/dev/null; then
   echo "FAILED: this container was supposed to be new" >&2
   exit 1
 fi
-deploy/runpod/pod.sh setup
+setup
 . /workspace/codesearch-data/env.sh
 codesearch verify --repo "$NAME"
 codesearch search "URLSafeSerializer" --repo "$NAME" --mode symbol --limit 3

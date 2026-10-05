@@ -108,13 +108,15 @@ choose_device() {
 
 write_environment() {
   # Sourced by this script and by every terminal that works with the project.
+  # No backquotes inside: the shell would run what is between them while
+  # writing the file.
   cat >"$DATA/env.sh" <<EOF
 # Written by deploy/runpod/pod.sh; run setup again to change it.
 export PATH="$APP/.venv/bin:$DATA/bin:$DATA/node/bin:\$PATH"
 export UV_CACHE_DIR="$DATA/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$DATA/uv-python"
-# `uv run` would first put the default build of PyTorch back, the one for CPUs.
-# Commands are run from the environment directly: `codesearch ...`, not `uv run`.
+# "uv run" would first put the default build of PyTorch back, the one for CPUs.
+# Commands are run from the environment directly: "codesearch ...", not "uv run".
 export UV_NO_SYNC=1
 export HF_HOME="$DATA/models"
 export TOKENIZERS_PARALLELISM=false
