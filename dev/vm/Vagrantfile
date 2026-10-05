@@ -8,13 +8,22 @@
 #   vagrant up                                               # from this directory
 #   vagrant ssh -c "cd /workspace && docker compose up -d"   # start the services
 #
+# The three services fit in the default 3 GB. Running the application in Docker
+# as well, with its models, needs about 6 GB:
+#
+#   CODESEARCH_VM_MEMORY=6144 CODESEARCH_VM_CPUS=6 vagrant reload
+#
 # Requires VirtualBox and Vagrant.
 
+# Port in the guest => port on this machine.
 FORWARDED_PORTS = {
-  5432 => "PostgreSQL",
-  6333 => "Qdrant HTTP",
-  6334 => "Qdrant gRPC",
-  6379 => "Redis",
+  5432 => 5432,  # PostgreSQL
+  6333 => 6333,  # Qdrant HTTP
+  6334 => 6334,  # Qdrant gRPC
+  6379 => 6379,  # Redis
+  # The application, when it runs in Docker too. On 8001 here, so that it does
+  # not take port 8000 away from `codesearch serve` running on this machine.
+  8000 => 8001,
 }.freeze
 
 Vagrant.configure("2") do |config|
@@ -24,15 +33,15 @@ Vagrant.configure("2") do |config|
   config.vm.synced_folder ".", "/vagrant", disabled: true
   config.vm.synced_folder "../..", "/workspace"
 
-  FORWARDED_PORTS.each_key do |port|
+  FORWARDED_PORTS.each do |guest, host|
     # host_ip keeps the ports off the network: only this machine can reach them.
-    config.vm.network "forwarded_port", guest: port, host: port, host_ip: "127.0.0.1"
+    config.vm.network "forwarded_port", guest: guest, host: host, host_ip: "127.0.0.1"
   end
 
   config.vm.provider "virtualbox" do |vb|
     vb.name = "codesearch-dev"
-    vb.memory = 3072
-    vb.cpus = 2
+    vb.memory = Integer(ENV.fetch("CODESEARCH_VM_MEMORY", "3072"))
+    vb.cpus = Integer(ENV.fetch("CODESEARCH_VM_CPUS", "2"))
   end
 
   # Docker Engine from Docker's own package repository. Safe to run again.

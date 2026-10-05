@@ -1,10 +1,41 @@
-# The services the application depends on. Start them with:
-#   docker compose up -d
+# The services the application depends on, and the application itself.
+#
+#   docker compose up -d                          the three services, for development
+#   docker compose --profile app up -d --build    everything, the application included
 #
 # Ports are published on 127.0.0.1 only. Set BIND_ADDRESS=0.0.0.0 in .env when
 # Docker runs inside the development VM (dev/vm), whose own port forwarding
 # then restricts access to the host machine.
 name: codesearch
+
+# What the server and the worker have in common. They are one image.
+x-application: &application
+  build: .
+  image: codesearch:local
+  profiles: [app]
+  # Keys and tokens come from .env, if there is one. The addresses below win
+  # over it: inside the Compose network the services answer to their names.
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    CODESEARCH_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-codesearch}:${POSTGRES_PASSWORD:-codesearch}@postgres:5432/${POSTGRES_DB:-codesearch}
+    CODESEARCH_QDRANT_URL: http://qdrant:6333
+    CODESEARCH_REDIS_URL: redis://redis:6379/0
+    CODESEARCH_REPOS_DIR: /repos
+  volumes:
+    # Clones of the repositories to index, one directory per repository.
+    - ./repos:/repos
+    # The embedding and reranking models: downloaded once, then reused.
+    - models:/models
+  depends_on:
+    postgres:
+      condition: service_healthy
+    qdrant:
+      condition: service_started
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
 
 services:
   postgres:
@@ -44,6 +75,23 @@ services:
       retries: 12
     restart: unless-stopped
 
+  # The HTTP API and the web page, on http://127.0.0.1:8000.
+  api:
+    <<: *application
+    # The schema is brought up to date before the server starts, so a first
+    # start on an empty database needs no extra step.
+    command: ["sh", "-c", "alembic upgrade head && exec codesearch serve --host 0.0.0.0"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
+
+  # Indexes the commits that GitHub reports through the webhook.
+  worker:
+    <<: *application
+    command: ["celery", "-A", "codesearch.worker", "worker", "--loglevel=info", "--pool=solo"]
+    healthcheck:
+      disable: true
+
 volumes:
   postgres-data:
   qdrant-data:
+  models:
