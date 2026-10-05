@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
+from starlette.types import Scope
 
 from codesearch import __version__, answering
 from codesearch.config import get_settings
@@ -424,9 +425,28 @@ def create_app(
     # build product: without it the API works all the same.
     web = get_settings().web_dir
     if web.is_dir():
-        app.mount("/", StaticFiles(directory=web, html=True), name="web")
+        app.mount("/", _Page(directory=web, html=True), name="web")
 
     return app
+
+
+class _Page(StaticFiles):
+    """The built page, with what a browser may keep and what it must ask for again.
+
+    The build puts a hash of the content in the name of every file under
+    ``assets/``, so such a file never changes and can be kept for good.
+    ``index.html`` keeps its name and is what points at them: a browser that
+    kept it would go on showing the page from before the last build. That is
+    what happened here, and how this was found.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        hashed = path.replace("\\", "/").startswith("assets/")
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable" if hashed else "no-cache"
+        )
+        return response
 
 
 app = create_app()

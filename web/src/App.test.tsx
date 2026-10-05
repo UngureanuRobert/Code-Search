@@ -36,7 +36,7 @@ const SEARCH: SearchResponse = {
 };
 
 const ANSWER: AskResponse = {
-  answer: "It hands the request to `_send` [1].",
+  answer: "**In short:** it hands the request to `_send` [1].",
   answered: true,
   sources: [
     { ...HIT, number: 1, cited: true },
@@ -171,6 +171,8 @@ describe("the page", () => {
     const citation = await within(panel).findByRole("link", { name: "[1]" });
     expect(citation.getAttribute("href")).toBe("#source-1");
     expect(sent).toEqual([{ path: "/api/ask", body: { repo: "httpx", question: "How is a request sent?" } }]);
+    expect(within(panel).getByText("In short:").tagName).toBe("STRONG"); // not shown as **In short:**
+    expect(within(panel).getByText("_send").tagName).toBe("CODE");
     expect(within(panel).getByText("[1] cited")).toBeTruthy();
     expect(within(panel).getByText("[2]")).toBeTruthy();
     expect(within(panel).getByText(/this answer cost \$0\.03/)).toBeTruthy();

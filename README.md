@@ -49,6 +49,13 @@ states the cost (about two cents a question) next to the button.
 
 ### The page
 
+![The ask tab: an answer whose citations link to the sources below it](docs/images/ask.jpg)
+
+**Ask**: the model answers from the eight best search results, and each `[n]`
+links to the source it cites. The bar shows where the 45 seconds of this first
+question went: 26 s loading the models, 13 s reranking, 6 s for the model's
+answer. It cost two cents.
+
 | | |
 |---|---|
 | ![Impact](docs/images/impact.jpg) | ![History](docs/images/history.jpg) |

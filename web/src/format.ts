@@ -48,16 +48,20 @@ export function stageShares(timings: StageTime[]): StageShare[] {
 export type AnswerPart =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
+  | { kind: "strong"; text: string }
   | { kind: "citation"; number: number };
 
-// Fenced code, inline code, or a citation marker such as [3]. A marker glued
-// to a name or a call, as in `parts[0]`, is an index and not a citation; the
-// server applies the same rule when it checks what an answer cites.
-const ANSWER_TOKEN = /```[\s\S]*?```|`[^`\n]*`|(?<![\w)])\[(\d+)\]/g;
+// Fenced code, inline code, **bold**, or a citation marker such as [3]. A
+// marker glued to a name or a call, as in `parts[0]`, is an index and not a
+// citation; the server applies the same rule when it checks what an answer
+// cites. Bold is the one piece of Markdown the model uses besides code: seen
+// in a real answer, where the asterisks were shown as they came.
+const ANSWER_TOKEN = /```[\s\S]*?```|`[^`\n]*`|\*\*(?<strong>[^*\n]+)\*\*|(?<![\w)])\[(?<cited>\d+)\]/g;
 
 /**
- * Cut an answer into text, code and citations, so that each citation can be
- * drawn as a link to its source. A number that matches no source stays text.
+ * Cut an answer into text, code, bold text and citations, so that each
+ * citation can be drawn as a link to its source. A number that matches no
+ * source stays text.
  */
 export function splitAnswer(answer: string, sources: readonly number[]): AnswerPart[] {
   const parts: AnswerPart[] = [];
@@ -68,11 +72,13 @@ export function splitAnswer(answer: string, sources: readonly number[]): AnswerP
   };
   for (const match of answer.matchAll(ANSWER_TOKEN)) {
     const token = match[0];
-    const number = match[1] === undefined ? undefined : Number(match[1]);
-    if (number !== undefined && !known.has(number)) continue;
+    const { strong, cited } = match.groups ?? {};
+    if (cited !== undefined && !known.has(Number(cited))) continue;
     text(match.index);
-    if (number !== undefined) {
-      parts.push({ kind: "citation", number });
+    if (cited !== undefined) {
+      parts.push({ kind: "citation", number: Number(cited) });
+    } else if (strong !== undefined) {
+      parts.push({ kind: "strong", text: strong });
     } else {
       parts.push({ kind: "code", text: token.replace(/^```\w*\n?|```$|^`|`$/g, "") });
     }

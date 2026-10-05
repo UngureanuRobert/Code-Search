@@ -342,6 +342,12 @@ def test_the_built_page_is_served_next_to_the_api(
 
     assert "<title>codesearch</title>" in client.get("/").text
     assert client.get("/assets/app.js").text == "console.log('hi')"
+    # A browser must ask for the entry page again each time, or it would keep
+    # showing the page from before the last build. The files it names carry a
+    # hash of their content and can be kept.
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert client.get("/index.html").headers["cache-control"] == "no-cache"
+    assert "immutable" in client.get("/assets/app.js").headers["cache-control"]
     # The page does not shadow the API, and the API does not answer for the page.
     assert client.get("/api/info").json()["answer_model"] == "claude-test"
     assert client.get("/health").status_code == 200

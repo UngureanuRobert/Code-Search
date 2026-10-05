@@ -90,6 +90,27 @@ describe("splitAnswer", () => {
     expect(parts.at(-1)).toEqual({ kind: "citation", number: 1 });
   });
 
+  it("draws **bold** as bold, as the model writes it in lists", () => {
+    const answer = "Two parts:\n- **Low-level hook:** the `network_stream` extension [7].\n- 2 ** 3 is not bold";
+    expect(splitAnswer(answer, [7])).toEqual([
+      { kind: "text", text: "Two parts:\n- " },
+      { kind: "strong", text: "Low-level hook:" },
+      { kind: "text", text: " the " },
+      { kind: "code", text: "network_stream" },
+      { kind: "text", text: " extension " },
+      { kind: "citation", number: 7 },
+      { kind: "text", text: ".\n- 2 ** 3 is not bold" },
+    ]);
+  });
+
+  it("leaves asterisks inside code alone", () => {
+    expect(splitAnswer("Use `**kwargs` here.", [])).toEqual([
+      { kind: "text", text: "Use " },
+      { kind: "code", text: "**kwargs" },
+      { kind: "text", text: " here." },
+    ]);
+  });
+
   it("returns the whole answer when there is nothing to split", () => {
     expect(splitAnswer("No citations here.", [1])).toEqual([
       { kind: "text", text: "No citations here." },

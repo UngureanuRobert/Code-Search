@@ -30,6 +30,7 @@ function AnswerText({ data }: { data: AskResponse }) {
           );
         }
         if (part.kind === "code") return <code key={index}>{part.text}</code>;
+        if (part.kind === "strong") return <strong key={index}>{part.text}</strong>;
         return <span key={index}>{part.text}</span>;
       })}
     </p>
