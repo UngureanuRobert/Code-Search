@@ -14,7 +14,10 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "qdrant-client>=1.19.1",
     "redis>=8.1.0",
+    "sentence-transformers>=6.1.0",
     "sqlalchemy>=2.1.3",
+    # Comes with sentence-transformers; named here so that its source can be chosen below.
+    "torch>=2.14.1",
     "tree-sitter>=0.25.2,!=0.26.0",
     "tree-sitter-python>=0.25.0",
     "typer>=0.27.2",
@@ -33,8 +36,19 @@ build-backend = "uv_build"
 # DLLs. Any other release works.
 constraint-dependencies = ["numpy!=2.5.3"]
 
+# On Linux, the torch on PyPI brings several gigabytes of GPU libraries with it.
+# The CPU build is all a container without a GPU can use, and a fraction of the size.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
 [dependency-groups]
 dev = [
+    "httpx>=0.28.1",  # FastAPI's test client is built on it
     "hypothesis>=6.168.3",
     "jedi>=0.20.0",
     "mypy>=2.4.0",
