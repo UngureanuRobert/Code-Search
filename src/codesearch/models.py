@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
+from codesearch.config import get_settings
+
 # Chunks are capped by size at chunking time; this is a safety net for the
 # occasional very long line. It also bounds the cost of a batch on a CPU.
 _MAX_TOKENS = 1024
@@ -34,6 +36,40 @@ def batch_size_for(longest_characters: int, limit: int) -> int:
     return max(1, min(limit, limit * _FULL_BATCH_TOKENS**2 // tokens**2))
 
 
+class DeviceUnavailableError(RuntimeError):
+    """A GPU was asked for by name and PyTorch cannot use one here."""
+
+
+# How many texts go through a model at once. A GPU has the memory for large
+# batches and is mostly idle on small ones; a CPU gains nothing past a few.
+_BATCH_SIZE = {"cpu": 8, "cuda": 64}
+
+
+def resolve_device(wanted: str, gpu_available: Callable[[], bool] | None = None) -> str:
+    """Where the models run: ``cpu``, or ``cuda`` for an NVIDIA GPU.
+
+    ``auto`` uses a GPU when PyTorch can see one. Asking for ``cuda`` by name
+    where there is none is an error and not a quiet fall back to the CPU: on a
+    rented GPU that fallback would cost hours of paid time before anyone
+    noticed that the GPU sat idle.
+    """
+    if wanted == "cpu":
+        return "cpu"
+    if gpu_available is None:
+        import torch
+
+        gpu_available = torch.cuda.is_available
+    if gpu_available():
+        return "cuda"
+    if wanted == "cuda":
+        raise DeviceUnavailableError(
+            "CODESEARCH_DEVICE is 'cuda' but PyTorch cannot use a GPU here: either this "
+            "build of PyTorch has no GPU support or the NVIDIA driver is older than it "
+            "needs. Check with `codesearch device`."
+        )
+    return "cpu"
+
+
 class Embedder(Protocol):
     # Read-only on purpose: an implementation may compute them, as the lazy one does.
     @property
@@ -57,14 +93,17 @@ class Reranker(Protocol):
 class LocalEmbedder:
     """A sentence-transformers model run in this process."""
 
-    def __init__(self, model_name: str, batch_size: int = 8) -> None:
+    def __init__(
+        self, model_name: str, batch_size: int | None = None, device: str | None = None
+    ) -> None:
         # Imported here: loading PyTorch takes seconds, and most commands never need it.
         from sentence_transformers import SentenceTransformer
 
         self.name = model_name
-        self._model = SentenceTransformer(model_name, device="cpu")
+        self.device = resolve_device(device or get_settings().device)
+        self._model = SentenceTransformer(model_name, device=self.device)
         self._model.max_seq_length = _MAX_TOKENS
-        self._batch_size = batch_size
+        self._batch_size = batch_size or _BATCH_SIZE[self.device]
         # One short encode is the version-independent way to learn the vector size.
         self.dimension = len(self._model.encode(["dimension probe"])[0])
 
@@ -123,12 +162,19 @@ class LocalReranker:
     more accurate and far slower, so it only sees the first few dozen results.
     """
 
-    def __init__(self, model_name: str, batch_size: int = 8, max_tokens: int = 512) -> None:
+    def __init__(
+        self,
+        model_name: str,
+        batch_size: int | None = None,
+        max_tokens: int = 512,
+        device: str | None = None,
+    ) -> None:
         from sentence_transformers import CrossEncoder
 
         self.name = model_name
-        self._model = CrossEncoder(model_name, device="cpu", max_length=max_tokens)
-        self._batch_size = batch_size
+        self.device = resolve_device(device or get_settings().device)
+        self._model = CrossEncoder(model_name, device=self.device, max_length=max_tokens)
+        self._batch_size = batch_size or _BATCH_SIZE[self.device]
 
     def score(self, query: str, texts: Sequence[str]) -> list[float]:
         if not texts:

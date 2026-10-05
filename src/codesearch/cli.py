@@ -18,6 +18,7 @@ from codesearch.languages import detect_language
 
 if TYPE_CHECKING:
     from codesearch.answering import Source
+    from codesearch.models import LocalEmbedder
     from codesearch.search import HistorySearcher, Searcher
 
 app = typer.Typer(
@@ -131,6 +132,33 @@ def serve(
     uvicorn.run("codesearch.api:app", host=host, port=port)
 
 
+@app.command()
+def device() -> None:
+    """Say where the models will run, and prove that a GPU works if there is one."""
+    import torch
+
+    from codesearch.config import get_settings
+    from codesearch.models import DeviceUnavailableError, resolve_device
+
+    wanted = get_settings().device
+    built_for = torch.version.cuda or "none (a CPU-only build)"
+    typer.echo(f"PyTorch {torch.__version__}, CUDA it was built for: {built_for}")
+    if torch.cuda.is_available():
+        free, total = (amount / 2**30 for amount in torch.cuda.mem_get_info(0))
+        typer.echo(f"GPU: {torch.cuda.get_device_name(0)}, {free:.1f} of {total:.1f} GB free")
+    else:
+        typer.echo("GPU: none that this PyTorch can use")
+    try:
+        chosen = resolve_device(wanted)
+        if chosen == "cuda":
+            # A driver too old for this build can list the GPU and still fail
+            # on the first real operation, so do one.
+            torch.ones(1024, device="cuda").sum().item()
+    except (DeviceUnavailableError, RuntimeError) as error:
+        _fail(str(error))
+    typer.echo(f"models will run on: {chosen}  (CODESEARCH_DEVICE={wanted})")
+
+
 # The commands below import their dependencies when they run. Loading the
 # model libraries takes seconds, and `inspect` or `--help` should not pay for it.
 
@@ -156,16 +184,15 @@ def index(
     from codesearch import store
     from codesearch.config import get_settings
     from codesearch.indexer import index_repository
-    from codesearch.models import LocalEmbedder
 
     settings = get_settings()
-    typer.echo(f"loading {settings.embedding_model}")
+    embedder = _load_embedder(settings.embedding_model)
     try:
         report = index_repository(
             repo,
             rev,
             name,
-            embedder=LocalEmbedder(settings.embedding_model),
+            embedder=embedder,
             engine=store.get_engine(),
             qdrant=QdrantClient(url=settings.qdrant_url),
             collection=settings.qdrant_collection,
@@ -539,17 +566,16 @@ def history(
     from codesearch import store
     from codesearch.config import get_settings
     from codesearch.history import update_history
-    from codesearch.models import LocalEmbedder
 
     settings = get_settings()
-    typer.echo(f"loading {settings.embedding_model}")
+    embedder = _load_embedder(settings.embedding_model)
     token = settings.github_token
     try:
         report = update_history(
             repo,
             rev,
             name,
-            embedder=LocalEmbedder(settings.embedding_model),
+            embedder=embedder,
             engine=store.get_engine(),
             qdrant=QdrantClient(url=settings.qdrant_url),
             collection=settings.qdrant_history_collection,
@@ -818,6 +844,19 @@ def _open_searcher(repo_name: str, with_reranker: bool) -> Searcher:
 
 def _breakdown(counter: Counter[str]) -> str:
     return "(" + ", ".join(f"{name} {count}" for name, count in sorted(counter.items())) + ")"
+
+
+def _load_embedder(model: str) -> LocalEmbedder:
+    """Load the embedding model for a long job, saying where it runs."""
+    from codesearch.models import DeviceUnavailableError, LocalEmbedder
+
+    typer.echo(f"loading {model}")
+    try:
+        embedder = LocalEmbedder(model)
+    except DeviceUnavailableError as error:
+        _fail(str(error))
+    typer.echo(f"the model runs on: {embedder.device}")
+    return embedder
 
 
 def _fail(message: str) -> NoReturn:

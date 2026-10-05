@@ -7,14 +7,14 @@ throwaway collection and repository names, and a stand-in embedder.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import pytest
 from qdrant_client import QdrantClient, models
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
-from codesearch import store
+from codesearch import indexer, store
 from codesearch.config import get_settings
 from codesearch.indexer import DENSE, SPARSE, IndexReport, index_repository
 from conftest import CountingEmbedder, RepoBuilder, require_services
@@ -166,6 +166,31 @@ def test_commits_applied_one_by_one_give_the_same_index_as_indexing_the_last_one
     assert final["commit"] == commits[-1]
     assert [row for row in final["files"] if "extra" in row or "README" in row] == []
     assert any("User.rename" in row and "Base.store" in row for row in final["edges"])
+
+
+def test_vectors_are_read_a_batch_at_a_time_however_many_chunks_there_are(
+    repo: RepoBuilder, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A vector is about 25 kB as a Python list. All of them at once is nothing
+    # for a small repository and gigabytes for one of a few thousand files.
+    files: dict[str, str | bytes | None] = {
+        f"pkg/part{n}.py": f"def step{n}():\n    return {n}\n" for n in range(80)
+    }
+    asked: list[int] = []
+    load = store.load_embeddings
+
+    def counting(connection: Connection, model: str, hashes: Sequence[str]) -> dict[str, Any]:
+        asked.append(len(hashes))
+        return load(connection, model, hashes)
+
+    monkeypatch.setattr(store, "load_embeddings", counting)
+    first = sandbox.index(repo, repo.commit(files), "many")
+    again = sandbox.index(repo, "HEAD", "many", full=True)
+
+    assert first.chunks == again.chunks == 80
+    assert (first.embedded, again.embedded) == (80, 0)  # the second run finds them all stored
+    assert max(asked) <= indexer._BATCH
+    assert sum(asked) == first.chunks + again.chunks
 
 
 def test_only_changed_files_are_processed(repo: RepoBuilder, sandbox: Sandbox) -> None:

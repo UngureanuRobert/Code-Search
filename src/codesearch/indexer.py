@@ -363,8 +363,8 @@ def _upsert_points(
     # as it completes so that an interrupted run loses at most one batch.
     hashes = [hashlib.sha256(text.encode()).hexdigest() for text in texts]
     with engine.connect() as connection:
-        vectors = store.load_embeddings(connection, embedder.name, hashes)
-    missing = list(dict.fromkeys(key for key in hashes if key not in vectors))
+        known = store.known_embeddings(connection, embedder.name, hashes)
+    missing = list(dict.fromkeys(key for key in hashes if key not in known))
     text_by_hash = dict(zip(hashes, texts, strict=True))
     for start in range(0, len(missing), _BATCH):
         batch = missing[start : start + _BATCH]
@@ -373,10 +373,15 @@ def _upsert_points(
         )
         with engine.begin() as connection:
             store.save_embeddings(connection, embedder.name, fresh)
-        vectors.update(fresh)
         echo(f"embedded {min(start + _BATCH, len(missing))}/{len(missing)} new chunks")
 
     for start in range(0, len(chunks), _BATCH):
+        # Read back a batch at a time. Held all at once, the vectors of a
+        # repository of a few thousand files take gigabytes of memory.
+        with engine.connect() as connection:
+            vectors = store.load_embeddings(
+                connection, embedder.name, hashes[start : start + _BATCH]
+            )
         points = []
         for row, key, text in zip(
             chunks[start : start + _BATCH],

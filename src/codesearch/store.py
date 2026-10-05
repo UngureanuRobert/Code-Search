@@ -248,10 +248,23 @@ def fetch_chunks(connection: Connection, chunk_ids: Sequence[str]) -> dict[str, 
     return {row.chunk_id: row._asdict() for row in result}
 
 
+def known_embeddings(connection: Connection, model: str, hashes: Sequence[str]) -> set[str]:
+    """Which of these texts ``model`` has embedded already, without reading the vectors."""
+    result = connection.execute(
+        text("SELECT text_hash FROM embeddings WHERE model = :model AND text_hash = ANY(:hashes)"),
+        {"model": model, "hashes": list(set(hashes))},
+    )
+    return {row.text_hash for row in result}
+
+
 def load_embeddings(
     connection: Connection, model: str, hashes: Sequence[str]
 ) -> dict[str, list[float]]:
-    """Vectors already computed by ``model`` for texts with these hashes."""
+    """Vectors already computed by ``model`` for texts with these hashes.
+
+    A vector is a few kilobytes on disk and about 25 as a Python list, so
+    callers ask for a batch at a time, never for a whole repository.
+    """
     result = connection.execute(
         text(
             "SELECT text_hash, vector FROM embeddings "

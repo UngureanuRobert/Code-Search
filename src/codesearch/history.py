@@ -590,11 +590,11 @@ def _index_commits(
     ]
     hashes = {sha: hashlib.sha256(documents[sha].encode()).hexdigest() for sha in stale}
     with engine.connect() as connection:
-        vectors = store.load_embeddings(connection, embedder.name, list(hashes.values()))
+        known = store.known_embeddings(connection, embedder.name, list(hashes.values()))
     text_by_hash = {hashes[sha]: documents[sha] for sha in stale}
     # Shortest first: texts of similar length in a batch waste the least padding.
     missing = sorted(
-        (key for key in text_by_hash if key not in vectors), key=lambda key: len(text_by_hash[key])
+        (key for key in text_by_hash if key not in known), key=lambda key: len(text_by_hash[key])
     )
     for start in range(0, len(missing), _EMBED_BATCH):
         batch = missing[start : start + _EMBED_BATCH]
@@ -603,12 +603,16 @@ def _index_commits(
         )
         with engine.begin() as connection:
             store.save_embeddings(connection, embedder.name, fresh)
-        vectors.update(fresh)
         echo(f"embedded {min(start + _EMBED_BATCH, len(missing))}/{len(missing)} commits")
 
     pr_numbers = {commit["sha"]: commit["pr_number"] for commit in commits}
     for start in range(0, len(stale), _EMBED_BATCH):
         batch = stale[start : start + _EMBED_BATCH]
+        # A batch at a time: the vectors of a long history do not fit in memory at once.
+        with engine.connect() as connection:
+            vectors = store.load_embeddings(
+                connection, embedder.name, [hashes[sha] for sha in batch]
+            )
         points = []
         for sha in batch:
             indices, values = document_vector(tokenize(documents[sha], versions=True))

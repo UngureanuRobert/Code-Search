@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -34,6 +35,9 @@ class Settings(BaseSettings):
     qdrant_history_collection: str = "history"
     embedding_model: str = "Alibaba-NLP/gte-modernbert-base"
     reranker_model: str = "Alibaba-NLP/gte-reranker-modernbert-base"
+    # Where the two models run. "auto" takes an NVIDIA GPU when PyTorch can use
+    # one and the CPU otherwise; "cuda" insists on the GPU and fails without it.
+    device: Literal["auto", "cpu", "cuda"] = "auto"
 
     # Clones of the indexed repositories, one directory per repository name.
     repos_dir: Path = Path("repos")

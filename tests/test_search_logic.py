@@ -19,7 +19,7 @@ from codesearch.evaluation import (
 from codesearch.indexer import module_name, searchable_text
 from codesearch.languages import is_test_path
 from codesearch.lexical import document_vector, query_vector, tokenize
-from codesearch.models import batch_size_for
+from codesearch.models import DeviceUnavailableError, batch_size_for, resolve_device
 from codesearch.search import Hit, about_tests, classify, code_names, fuse
 from codesearch.timing import Stages
 
@@ -271,6 +271,25 @@ def test_a_question_is_about_tests_when_it_says_so_or_names_one(question: str) -
 )
 def test_a_question_about_the_code_is_not_about_tests(question: str) -> None:
     assert not about_tests(question)
+
+
+def test_the_models_run_on_a_gpu_only_when_one_can_be_used() -> None:
+    assert resolve_device("auto", lambda: True) == "cuda"
+    assert resolve_device("auto", lambda: False) == "cpu"
+    assert resolve_device("cuda", lambda: True) == "cuda"
+
+
+def test_asking_for_the_cpu_does_not_even_look_for_a_gpu() -> None:
+    def look() -> bool:
+        raise AssertionError("looked for a GPU")
+
+    assert resolve_device("cpu", look) == "cpu"
+
+
+def test_asking_for_a_gpu_that_is_not_there_fails_instead_of_using_the_cpu() -> None:
+    # On a rented GPU a quiet fall back would run for hours at CPU speed.
+    with pytest.raises(DeviceUnavailableError, match="cannot use a GPU"):
+        resolve_device("cuda", lambda: False)
 
 
 def test_a_profile_reports_each_stage_with_its_share_of_the_time() -> None:
