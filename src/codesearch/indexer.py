@@ -317,6 +317,7 @@ class _Rows:
                         "kind": reference.kind.value,
                         "line": reference.line,
                         "scope": reference.scope,
+                        "receiver": reference.receiver,
                     }
                 )
             for chunk in analysis.chunks:
@@ -450,7 +451,13 @@ def _edge_rows(
                     for row in stored["imports"]
                 ],
                 references=[
-                    Reference(row["name"], ReferenceKind(row["kind"]), row["line"], row["scope"])
+                    Reference(
+                        row["name"],
+                        ReferenceKind(row["kind"]),
+                        row["line"],
+                        row["scope"],
+                        row["receiver"],
+                    )
                     for row in stored["refs"]
                 ],
             )

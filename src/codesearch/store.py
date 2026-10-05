@@ -165,7 +165,7 @@ def load_graph_inputs(connection: Connection, snapshot_id: int) -> dict[str, dic
         "FROM symbols WHERE snapshot_id = :snapshot ORDER BY path, start_line, id",
         "imports": "SELECT path, module, name, alias, level, line, scope "
         "FROM imports WHERE snapshot_id = :snapshot ORDER BY path, line",
-        "refs": "SELECT path, name, kind, line, scope "
+        "refs": "SELECT path, name, kind, line, scope, receiver "
         "FROM refs WHERE snapshot_id = :snapshot ORDER BY path, line",
     }
     by_path: dict[str, dict[str, list[Row]]] = {}

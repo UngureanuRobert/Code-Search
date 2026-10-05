@@ -105,7 +105,7 @@ def render_graph_check(title: str, check: GraphCheck) -> str:
         "| Confidence | Agree | Disagree | Not checkable | Precision |",
         "|---|---:|---:|---:|---:|",
     ]
-    order = ("local", "import", "self", "inherited", "name")
+    order = ("local", "import", "self", "inherited", "typed", "name")
     for confidence in order:
         counts = check.by_confidence.get(confidence, Counter())
         judged = counts["agree"] + counts["disagree"]

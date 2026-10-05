@@ -15,6 +15,7 @@ const CONFIDENCE: Record<string, string> = {
   import: "reached through an import",
   self: "a method of the same class",
   inherited: "found on a base class",
+  typed: "a method of the class the variable holds",
   name: "a guess: the only definition with that name",
 };
 

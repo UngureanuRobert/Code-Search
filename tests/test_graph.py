@@ -36,6 +36,9 @@ REPO = {
         def finish():
             import json
             return json.dumps({})
+
+        def tidy(record):
+            return record.validate("x")
         """,
     "pkg/helpers.py": """
         def clean():
@@ -102,8 +105,13 @@ def test_self_calls_resolve_to_the_class_or_to_a_base_class() -> None:
 
 
 def test_a_method_on_an_unknown_object_is_a_guess_only_when_the_name_is_unique() -> None:
-    # `user.rename("x")`: nothing says what `user` is, but only one `rename` exists.
-    assert found("pkg/core.py::run", "pkg/models.py::User.rename") == ("call", "name")
+    # `record.validate("x")`: nothing says what `record` is, but only one `validate` exists.
+    assert found("pkg/core.py::tidy", "pkg/models.py::User.validate") == ("call", "name")
+
+
+def test_a_method_on_a_variable_whose_class_is_known_is_not_a_guess() -> None:
+    # `user = User()` says what `user` holds; tests/test_typed_graph.py has the rest.
+    assert found("pkg/core.py::run", "pkg/models.py::User.rename") == ("call", "typed")
 
 
 def test_names_from_outside_the_repository_produce_no_edge() -> None:
@@ -116,8 +124,8 @@ def test_dependents_follow_the_graph_backwards_and_keep_the_weakest_confidence()
 
     assert summary == [
         ("pkg/models.py::User.rename", 1, "inherited"),
-        ("pkg/core.py::run", 2, "name"),
-        ("app.py::main", 3, "name"),
+        ("pkg/core.py::run", 2, "typed"),
+        ("app.py::main", 3, "typed"),
     ]
     assert dependents(edges(), [("pkg/models.py", "Base.save")], depth=1) == result[:1]
 

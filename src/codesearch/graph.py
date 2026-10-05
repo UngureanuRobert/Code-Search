@@ -11,6 +11,8 @@ carries a confidence:
 - ``import``     reached through the file's imports, following re-exports
 - ``self``       ``self.method`` where the enclosing class defines ``method``
 - ``inherited``  found on a base class of the enclosing class
+- ``typed``      a method of the class a variable holds, where an annotation or
+                 the call that created the variable says which class that is
 - ``name``       a guess: the only definition in the repository with that name
 
 Anything else is left unresolved rather than guessed.
@@ -18,6 +20,7 @@ Anything else is left unresolved rather than guessed.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -27,6 +30,23 @@ from codesearch.domain import Import, Reference, ReferenceKind, Symbol, SymbolKi
 from codesearch.languages import is_test_path
 
 _MAX_HOPS = 6  # re-export chains and class hierarchies longer than this are not followed
+# The steps of a receiver after its first name: `()`, `(with)` or `.attribute`.
+_STEP = re.compile(r"\((with)?\)|\.([A-Za-z_][A-Za-z0-9_]*)")
+_DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+_GENERIC = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?([A-Za-z_][A-Za-z0-9_]*)\[(.+)\]")
+# Return annotations of functions used in a `with`: the value bound is the one inside.
+_YIELDING = frozenset(
+    {
+        "Iterator",
+        "AsyncIterator",
+        "Generator",
+        "AsyncGenerator",
+        "ContextManager",
+        "AsyncContextManager",
+        "AbstractContextManager",
+        "AbstractAsyncContextManager",
+    }
+)
 MODULE_SCOPE = "<module>"
 
 Node = tuple[str, str]  # (path, qualname)
@@ -121,6 +141,12 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
     parts = reference.name.split(".")
     root, rest = parts[0], parts[1:]
 
+    if reference.receiver is not None:
+        # A local variable hides whatever else has its name, so this comes first.
+        typed = _resolve_typed(index, path, reference, parts)
+        if typed is not None:
+            return typed, "typed"
+
     if root in ("self", "cls", "super") and rest:
         owner = _enclosing_class(index, path, reference.scope)
         if owner is not None and len(rest) == 1:
@@ -149,6 +175,132 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
 
     # An attribute of something unknown (`response.read()`): only a unique name is worth a guess.
     return _guess_by_name(index, rest[-1]) if rest else None
+
+
+def _resolve_typed(index: _Index, path: str, reference: Reference, parts: list[str]) -> Node | None:
+    """The method a call lands on, given what the variable it is called on holds."""
+    attributes = parts[2:] if parts[0] in ("self", "cls") else parts[1:]
+    owner = _instance(index, path, reference.scope, reference.receiver or "")
+    if owner is None or not attributes:
+        return None
+    for name in attributes[:-1]:
+        # `response.headers.get`: `headers` has to be a property that says what it returns.
+        member = _find_member(index, owner, name, True, _MAX_HOPS)
+        owner = _declared_class(index, member[0], False) if member is not None else None
+        if owner is None:
+            return None
+    found = _find_member(index, owner, attributes[-1], True, _MAX_HOPS)
+    return found[0] if found is not None else None
+
+
+def _instance(index: _Index, path: str, scope: str | None, receiver: str) -> Node | None:
+    """The class that a receiver such as ``httpx.Client().get()`` is an instance of."""
+    head, bracket, rest = receiver.partition("(")
+    steps = _STEP.findall(bracket + rest)
+    if not bracket or "".join(_spelled(step) for step in steps) != bracket + rest:
+        return None
+    target = _exactly(index, path, scope, head)
+    holds: Node | None = None  # the class, once something has been called
+    for in_with, attribute in steps:
+        if target is None:
+            return None
+        if attribute:
+            member = _find_member(index, holds, attribute, True, _MAX_HOPS) if holds else None
+            target, holds = (member[0] if member is not None else None), None
+        elif holds is None:
+            holds = _result(index, target, bool(in_with))
+            if holds is None:
+                return None
+        else:
+            return None  # the result of a call, called again
+    return holds
+
+
+def _spelled(step: tuple[str, str]) -> str:
+    in_with, attribute = step
+    return f".{attribute}" if attribute else f"({in_with})"
+
+
+def _exactly(index: _Index, path: str, scope: str | None, name: str) -> Node | None:
+    """What ``name`` refers to, only if that is certain and is the whole of the name.
+
+    Ordinary resolution settles for ``Config`` when asked for ``Config.load``
+    and nothing is called ``load``, and guesses by name. Either would turn one
+    uncertain step into a confident-looking chain.
+    """
+    found = _resolve_reference(index, path, Reference(name, ReferenceKind.CALL, 0, scope))
+    if found is None or found[1] == "name":
+        return None
+    target = found[0]
+    # A single name is found whole or not at all; an alias may rename it.
+    whole = "." not in name or target[1].rpartition(".")[2] == name.rpartition(".")[2]
+    return target if whole else None
+
+
+def _result(index: _Index, target: Node, in_with: bool) -> Node | None:
+    """The class of what calling ``target`` gives: the class itself, or what a function declares."""
+    symbol = index.symbols.get(target[0], {}).get(target[1])
+    if symbol is None or symbol.kind is SymbolKind.VARIABLE:
+        return None
+    if symbol.kind is not SymbolKind.CLASS:
+        return _declared_class(index, target, in_with)
+    if in_with:
+        # `with Thing() as x` binds what `__enter__` returns: by convention the
+        # object itself, unless the method declares another class.
+        for name in ("__enter__", "__aenter__"):
+            enter = _find_member(index, target, name, True, _MAX_HOPS)
+            declared = _declared_class(index, enter[0], False) if enter is not None else None
+            if declared is not None:
+                return declared
+    return target
+
+
+def _declared_class(index: _Index, function: Node, in_with: bool) -> Node | None:
+    """The class a function's return annotation names, if it names exactly one."""
+    symbol = index.symbols.get(function[0], {}).get(function[1])
+    if symbol is None or symbol.kind in (SymbolKind.CLASS, SymbolKind.VARIABLE):
+        return None
+    _, arrow, annotation = symbol.signature.rpartition("->")
+    name = _plain_type(annotation, in_with) if arrow else None
+    target = _exactly(index, function[0], function[1], name) if name else None
+    if target is None:
+        return None
+    found = index.symbols.get(target[0], {}).get(target[1])
+    return target if found is not None and found.kind is SymbolKind.CLASS else None
+
+
+def _plain_type(annotation: str, in_with: bool) -> str | None:
+    """The one class name in an annotation, or None if it does not name exactly one.
+
+    ``Response``, ``"Response"``, ``Optional[Response]`` and ``Response | None``
+    all name ``Response``. For a function used in a ``with``, so does
+    ``Iterator[Response]``: that is how a generator-based context manager
+    says what it yields.
+    """
+    text = annotation.strip().strip("\"'").strip()
+    sides = [side.strip() for side in text.split("|")]
+    if len(sides) == 2 and "None" in sides:
+        text = sides[0] if sides[1] == "None" else sides[1]
+    generic = _GENERIC.fullmatch(text)
+    if generic is not None:
+        wrapper, inside = generic.groups()
+        if wrapper == "Optional":
+            return _plain_type(inside, in_with)
+        if in_with and wrapper in _YIELDING:
+            return _plain_type(_first_argument(inside), False)
+        return None
+    return text if _DOTTED.fullmatch(text) else None
+
+
+def _first_argument(arguments: str) -> str:
+    """``Response`` out of ``Response, None, None``, minding nested brackets."""
+    depth = 0
+    for position, character in enumerate(arguments):
+        depth += character == "["
+        depth -= character == "]"
+        if character == "," and depth == 0:
+            return arguments[:position]
+    return arguments
 
 
 def _guess_by_name(index: _Index, name: str) -> tuple[Node, str] | None:
@@ -310,4 +462,4 @@ def dependents(edges: Iterable[Edge], targets: Iterable[Node], depth: int = 3) -
     )
 
 
-_CONFIDENCE_ORDER = ("local", "import", "self", "inherited", "name")
+_CONFIDENCE_ORDER = ("local", "import", "self", "inherited", "typed", "name")

@@ -120,12 +120,23 @@ class Reference:
     so that is worked out later, for a whole snapshot (see ``codesearch.graph``).
     ``scope`` is the qualname of the definition the use appears in, or None
     at module level.
+
+    ``receiver`` is set for a call on a variable whose type can be read off
+    the code around it, and says, again as written, what that variable holds:
+
+    - ``Request()``             a parameter or variable annotated ``Request``
+    - ``httpx.Client()``        ``client = httpx.Client(...)``
+    - ``httpx.Client(with)``    ``with httpx.Client(...) as client:``
+    - ``httpx.Client().get()``  ``response = client.get(...)``, with ``client`` as above
+
+    For ``self.attribute.method()`` it describes ``self.attribute``.
     """
 
     name: str
     kind: ReferenceKind
     line: int
     scope: str | None = None
+    receiver: str | None = None
 
 
 class ChunkKind(StrEnum):

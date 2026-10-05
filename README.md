@@ -226,13 +226,32 @@ infers types, finds for the same call
 | through imports, including re-exports | 1,042 | 11 | 99.0% |
 | `self.method` on the enclosing class | 102 | 0 | 100% |
 | on a base class | 28 | 0 | 100% |
-| by a unique name, a guess | 239 | 8 | 96.8% |
+| through what a variable holds | 566 | 0 | 100% |
+| by a unique name, a guess | 17 | 8 | 68.0% |
 
-Overall the two agree on 1,632 of the 1,667 calls both resolve (97.9%). Of the
+Overall the two agree on 1,976 of the 2,011 calls both resolve (98.3%). Of the
 calls Jedi resolves to a definition in the repository, the resolver finds
-77.9%; the rest need type inference, which it does not do. The first
-comparison gave 35%: names that reach a module through `from x import *` were
-not followed, and httpx builds its whole public interface that way.
+94.3%. How that number came about:
+
+1. **35%** at first: names that reach a module through `from x import *` were
+   not followed, and httpx builds its whole public interface that way.
+2. **77.9%** with those followed. All 429 calls still missed had one shape, a
+   method called on a variable: `client.get(...)`, `response.read()`. Several
+   classes have a `get` and a `read`, so the name alone settles nothing.
+3. **94.3%** by reading what the variable holds off the code around it: an
+   annotation (`request: Request`), the call that made it
+   (`client = httpx.Client()`, `with httpx.Client() as client`), or the return
+   annotation of that call (`response = client.get(url)`). This is no type
+   checker. The order of statements is not followed, so a name counts only if
+   everything that binds it agrees, and one other assignment makes it unknown.
+   That strictness is why none of the 566 links it adds disagrees with Jedi.
+
+What it shows about the guesses: most calls that used to be resolved by a
+unique name are now resolved properly, and of the 25 that are left a third
+are wrong. The page marks them, and they are the first thing to doubt in an
+impact report. The 85 calls still missed are mostly functions defined inside
+another function and called by name, variables assigned more than once, and
+attributes whose type no annotation states.
 
 ### Incremental indexing
 
@@ -441,6 +460,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 8 | History: commits, pull requests and issues linked to files and symbols | done |
 | 9 | Web page, time per stage, Docker image | done |
 | 10 | Hardening: safe writes to both stores, one indexer per repository, push order, `verify` | done |
+| 11 | Better results: test files left out of the combined search; calls on a variable resolved through what it holds | done |
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.
