@@ -28,6 +28,7 @@ const HIT = {
 
 const SEARCH: SearchResponse = {
   results: [HIT],
+  tests_left_out: false,
   timings: [
     { stage: "keyword search", ms: 10 },
     { stage: "rerank", ms: 7000 },
@@ -135,6 +136,17 @@ describe("the page", () => {
     expect(within(timings).getByText("10 ms")).toBeTruthy();
   });
 
+  it("says so when test files were left out of a search", async () => {
+    serve({ "/api/search": { ...SEARCH, tests_left_out: true } });
+    render(<App />);
+    const { user, panel } = await open("Search");
+
+    await user.type(within(panel).getByRole("textbox"), "how is a request sent");
+    await user.click(within(panel).getByRole("button", { name: "Search" }));
+
+    expect(await within(panel).findByText(/Test files were left out/)).toBeTruthy();
+  });
+
   it("fills the field from an example and can search by name", async () => {
     const sent = serve({ "/api/search": SEARCH });
     render(<App />);
@@ -146,6 +158,7 @@ describe("the page", () => {
 
     await within(panel).findByText("httpx/_client.py:900-902");
     expect(sent[0]?.body).toEqual({ repo: "httpx", query: "AsyncClient", mode: "symbol", limit: 10 });
+    expect(within(panel).queryByText(/Test files were left out/)).toBeNull();
   });
 
   it("shows the server's message when a search fails", async () => {

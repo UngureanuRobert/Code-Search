@@ -217,6 +217,24 @@ def test_search_returns_results_with_their_text_and_the_time_of_each_stage(
     assert [entry["stage"] for entry in body["timings"]] == ["classify", "keyword search"]
     assert all(entry["ms"] >= 0 for entry in body["timings"])
     assert body["total_ms"] == pytest.approx(sum(e["ms"] for e in body["timings"]), abs=0.02)
+    assert body["tests_left_out"] is True
+
+
+@pytest.mark.parametrize(
+    ("query", "mode"),
+    [
+        ("AsyncClient", "rerank"),  # a bare name: its definition is wanted wherever it is
+        ("which test covers sending a request", "rerank"),
+        ("send a request", "semantic"),  # the single modes search everything
+        ("send a request", "keyword"),
+    ],
+)
+def test_search_says_when_test_files_were_not_left_out(
+    client: TestClient, query: str, mode: str
+) -> None:
+    body = client.post("/api/search", json={"repo": "httpx", "query": query, "mode": mode}).json()
+
+    assert body["tests_left_out"] is False
 
 
 def test_search_passes_on_the_mode_and_the_limit(client: TestClient, backend: FakeBackend) -> None:

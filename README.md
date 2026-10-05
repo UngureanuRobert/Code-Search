@@ -82,20 +82,33 @@ documentation section is among the results; the right file is not enough.
 
 Main set, 75 questions ([report](benchmarks/results/httpx.md)):
 
-| Mode | Recall@1 | Recall@5 | Recall@10 | MRR | ms / query |
-|---|---:|---:|---:|---:|---:|
-| symbol | 48.0% | 49.3% | 49.3% | 0.484 | 5 |
-| keyword (BM25) | 32.0% | 54.7% | 69.3% | 0.416 | 10 |
-| semantic | 48.0% | 85.3% | 92.0% | 0.636 | 75 |
-| hybrid (fusion only) | 65.3% | 88.0% | 98.7% | 0.751 | 93 |
-| hybrid + rerank | 78.7% | 92.0% | 98.7% | 0.851 | 7,351 |
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
+|---|---:|---:|---:|---:|
+| symbol | 48.0% | 49.3% | 49.3% | 0.484 |
+| keyword (BM25) | 32.0% | 54.7% | 68.0% | 0.418 |
+| semantic | 48.0% | 85.3% | 92.0% | 0.636 |
+| hybrid (fusion only) | 69.3% | 88.0% | 98.7% | 0.787 |
+| hybrid + rerank | 85.3% | 96.0% | 98.7% | 0.898 |
 
 Second set, 34 questions ([report](benchmarks/results/httpx-holdout.md)):
 
 | Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
 |---|---:|---:|---:|---:|
-| hybrid (fusion only) | 73.5% | 94.1% | 94.1% | 0.805 |
-| hybrid + rerank | 79.4% | 91.2% | 97.1% | 0.855 |
+| hybrid (fusion only) | 76.5% | 94.1% | 94.1% | 0.836 |
+| hybrid + rerank | 79.4% | 94.1% | 97.1% | 0.866 |
+
+Third set, 81 questions that nobody wrote for this project
+([report](benchmarks/results/httpx-issues-code.md)). Each is the opening of a
+real bug report, word for word, and the expected answers are the definitions
+that the commit closing the report changed. It is hard on purpose: the
+reporter describes a symptom, not the code, and a fix sometimes lands next to
+the cause.
+
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
+|---|---:|---:|---:|---:|
+| semantic | 18.5% | 38.3% | 50.6% | 0.271 |
+| hybrid (fusion only) | 22.2% | 40.7% | 51.9% | 0.306 |
+| hybrid + rerank | 21.0% | 50.6% | 64.2% | 0.340 |
 
 How these numbers came about, in order:
 
@@ -115,25 +128,63 @@ How these numbers came about, in order:
    name, the nearest name is ranked first.
 4. **Incremental indexing** replaced the corpus-average length in BM25 with a
    fixed reference, so that a chunk's vector depends on that chunk alone.
-   Hybrid + rerank did not move. Fusion alone lost 5.4 points of Recall@1 on
-   the main set (70.7% to 65.3%) and gained 2.7 of Recall@5. The tables above
-   are after this step.
+   Hybrid + rerank did not move (78.7% / 92.0% / 98.7%, MRR 0.851 on the main
+   set). Fusion alone lost 5.4 points of Recall@1 there and gained 2.7 of
+   Recall@5.
+5. **Tests left out.** The audit had noted that tests often rank above the
+   code they test. Counting showed how often: of the 30 candidates the
+   reranker reads, 8 on average were tests. The combined search now leaves
+   test files out unless the question mentions tests or is a bare name, and
+   the page says when it did. Both sets had been inspected by then, so the
+   third set was built first, and measured before and after with the same
+   command:
+
+   | Hybrid + rerank | Before | After |
+   |---|---|---|
+   | main set | 78.7% / 92.0% / 98.7%, MRR 0.851 | 85.3% / 96.0% / 98.7%, MRR 0.898 |
+   | second set | 79.4% / 91.2% / 97.1%, MRR 0.855 | 79.4% / 94.1% / 97.1%, MRR 0.866 |
+   | third set | 13.6% / 42.0% / 56.8%, MRR 0.261 | 21.0% / 50.6% / 64.2%, MRR 0.340 |
+
+6. **Two suspects cleared.** On the third set the right answer is missing
+   from those 30 candidates for a third of the questions, and a fifth of
+   what the reranker reads is cut at its 512-token limit. Both were measured
+   with tests already left out. Reading 50 candidates: 86.7% / 98.7% on the
+   main set, 79.4% / 94.1% on the second, 21.0% / 65.4% on the third
+   (Recall@1/@10): one question gained here, one lost there, for two thirds
+   more time. Reading up to 1,024 tokens: 84.0% / 98.7%, 79.4% / 97.1% and
+   23.5% / 65.4%, again within a question or two either way. Neither was
+   adopted. What limits the third set is not how much the reranker reads.
 
 What to keep in mind:
 
-- No numeric setting was tuned on either set: the fusion constant and the pool
-  sizes are the conventional ones.
-- Both sets have now been inspected, so neither is an untouched check any
-  more. The next change to the search needs new questions.
-- The questions and the audit were written alongside the code.
-  No one independent has reviewed them.
-- The samples are small: one question is 1.3 points in the main set and 2.9
-  in the second.
-- For a plain-words question only the implementing code counts. A test or a
-  documentation page about the same thing is scored as a miss, and tests
-  often rank above the implementation; that is a known weakness.
-- The models ran on a laptop CPU, which is why reranking takes about 7 s per
-  query.
+- No numeric setting was tuned on any set: the fusion constant and the pool
+  sizes are the conventional ones, and the two alternatives tried in step 6
+  were rejected.
+- The first two sets were written and audited alongside the code, and no
+  one independent has reviewed them. The third is generated
+  from GitHub and git by `benchmarks/build_issue_code_questions.py`, with no
+  question picked or dropped by hand.
+- None of the three sets has a test as an expected answer; the third leaves
+  tests out of its answers by construction. So they show what leaving tests
+  out gains and cannot show what it costs someone who is looking for a test.
+  The rule that keeps tests in is covered by tests of its own
+  (`tests/test_code_only_search.py`), not by a benchmark.
+- On bug reports the reranker earns its time in the first five and ten
+  results and adds nothing at the very top: fusion alone puts the right
+  definition first just as often (22.2% against 21.0%). It was
+  probably trained on questions and their answers, and a bug report is
+  neither.
+- The samples are small: one question is 1.3 points in the main set, 2.9 in
+  the second and 1.2 in the third.
+- For a plain-words question only the implementing code counts. A
+  documentation page about the same thing is scored as a miss.
+- The keyword row moved by one question when the index was rewritten for
+  step 5, though keyword search itself did not change. The likely cause,
+  not verified: Qdrant keeps term statistics per storage segment, and a
+  rewrite spreads the chunks over the segments differently.
+- The models ran on a laptop CPU; [Where the time goes](#where-the-time-goes)
+  has the timings. The time column of these three reports was taken with
+  other work running on the machine and overstates them.
 
 ### Answers
 
@@ -156,6 +207,11 @@ the results were read: at least 90% of answers cite a correct source.
   With that fixed, the same three questions asked again produced none. The
   original answers were not stored, so this is strong evidence rather than a
   replay; records keep the answer text from now on.
+- These numbers are from before the search left test files out (step 5
+  above). The model now receives code where it used to receive some tests,
+  and search finds a correct source among the first eight for more
+  questions, so the answers should be no worse. That was not measured: the
+  run costs about $2.50.
 
 ### Reference graph
 

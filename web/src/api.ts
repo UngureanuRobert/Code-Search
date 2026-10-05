@@ -44,6 +44,8 @@ export interface CodeHit {
 
 export interface SearchResponse extends Timed {
   results: CodeHit[];
+  /** Test files were kept out of the candidates for this question. */
+  tests_left_out: boolean;
 }
 
 export interface Source extends CodeHit {

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from codesearch.domain import Import, Reference, ReferenceKind, Symbol, SymbolKind
+from codesearch.languages import is_test_path
 
 _MAX_HOPS = 6  # re-export chains and class hierarchies longer than this are not followed
 MODULE_SCOPE = "<module>"
@@ -104,7 +105,7 @@ def resolve_references(
         table: dict[str, Symbol] = {}
         for symbol in facts.symbols:
             table.setdefault(symbol.qualname, symbol)
-            if symbol.kind is not SymbolKind.VARIABLE and not facts.path.startswith("tests/"):
+            if symbol.kind is not SymbolKind.VARIABLE and not is_test_path(facts.path):
                 index.by_name[symbol.name].append((facts.path, symbol.qualname))
         index.symbols[facts.path] = table
         index.imports[facts.path] = facts.imports

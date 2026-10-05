@@ -15,6 +15,7 @@ from sqlalchemy import Engine
 
 from codesearch import store
 from codesearch.indexer import DENSE, SPARSE, searchable_text
+from codesearch.languages import is_test_path
 from codesearch.lexical import query_vector
 from codesearch.models import Embedder, Reranker
 from codesearch.timing import Stages
@@ -24,6 +25,7 @@ QueryKind = Literal["name", "mixed", "text"]
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _QUOTED = re.compile(r"`([^`]+)`")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*[A-Za-z0-9_]|[A-Za-z_]")
+_TEST_WORD = re.compile(r"\b(tests?|tested|testing|pytest|unittest|fixtures?|conftest)\b", re.I)
 
 # How many results each mode contributes before fusion, and how many of the
 # fused results the reranker reads. Conventional values, not tuned on the benchmark.
@@ -73,6 +75,25 @@ def classify(query: str) -> QueryKind:
     return "mixed" if code_names(stripped) else "text"
 
 
+def about_tests(query: str) -> bool:
+    """Whether a question is about the tests themselves: it says so, or names one."""
+    return bool(_TEST_WORD.search(query)) or any(
+        name.rpartition(".")[2].lower().startswith("test") for name in code_names(query)
+    )
+
+
+def wants_code_only(query: str) -> bool:
+    """Whether the combined search leaves test files out for this query.
+
+    Someone asking how something works wants the code that does it. The tests
+    of that code read much like it and there are often more of them: on the
+    benchmark repository they took a quarter of the places the reranker reads.
+    They stay in when the question is about tests, and when it is only a
+    name: that definition is wanted wherever it lives.
+    """
+    return classify(query) != "name" and not about_tests(query)
+
+
 def fuse(result_lists: Sequence[Sequence[Hit]], k: int = _RRF_K) -> list[Hit]:
     """Reciprocal rank fusion.
 
@@ -114,10 +135,13 @@ class Searcher:
         self._snapshot_id = snapshot_id
         self._embedder = embedder
         self._reranker = reranker
-        self._filter = models.Filter(
-            must=[
-                models.FieldCondition(key="snapshot_id", match=models.MatchValue(value=snapshot_id))
-            ]
+        in_snapshot = models.FieldCondition(
+            key="snapshot_id", match=models.MatchValue(value=snapshot_id)
+        )
+        self._filter = models.Filter(must=[in_snapshot])
+        self._code_only = models.Filter(
+            must=[in_snapshot],
+            must_not=[models.FieldCondition(key="test", match=models.MatchValue(value=True))],
         )
 
     def symbol(self, query: str, limit: int = 10) -> list[Hit]:
@@ -133,12 +157,13 @@ class Searcher:
                         best[hit.chunk_id] = hit
         return sorted(best.values(), key=lambda hit: hit.score, reverse=True)[:limit]
 
-    def keyword(self, query: str, limit: int = 10) -> list[Hit]:
-        """BM25 over code-aware tokens."""
+    def keyword(self, query: str, limit: int = 10, *, code_only: bool = False) -> list[Hit]:
+        """BM25 over code-aware tokens. ``code_only`` leaves test files out."""
         indices, values = query_vector(query)
         if not indices:
             return []
-        return self._query(models.SparseVector(indices=indices, values=values), SPARSE, limit)
+        vector = models.SparseVector(indices=indices, values=values)
+        return self._query(vector, SPARSE, limit, code_only)
 
     def semantic(self, query: str, limit: int = 10) -> list[Hit]:
         """Nearest chunks by embedding."""
@@ -154,6 +179,7 @@ class Searcher:
         stages = stages or Stages()
         with stages.measure("classify"):
             kind = classify(query)
+            code_only = wants_code_only(query)
         with stages.measure("symbol search"):
             symbol_hits = self.symbol(query, _POOL)
         if kind != "name":
@@ -161,12 +187,14 @@ class Searcher:
             # Inside a sentence it would let any word that resembles some
             # symbol vote in the fusion, so there only exact names count.
             symbol_hits = [hit for hit in symbol_hits if hit.score >= _EXACT]
+        if code_only:
+            symbol_hits = [hit for hit in symbol_hits if not is_test_path(hit.path)]
         with stages.measure("keyword search"):
-            keyword_hits = self.keyword(query, _POOL)
+            keyword_hits = self.keyword(query, _POOL, code_only=code_only)
         with stages.measure("embed question"):
             vector = self._embedder.embed_query(query)
         with stages.measure("vector search"):
-            semantic_hits = self._query(vector, DENSE, _POOL)
+            semantic_hits = self._query(vector, DENSE, _POOL, code_only)
         with stages.measure("fusion"):
             fused = fuse([symbol_hits, keyword_hits, semantic_hits])
 
@@ -206,12 +234,12 @@ class Searcher:
         ranked = sorted(zip(hits, scores, strict=True), key=lambda pair: pair[1], reverse=True)
         return [replace(hit, score=score) for hit, score in ranked]
 
-    def _query(self, vector: Any, using: str, limit: int) -> list[Hit]:
+    def _query(self, vector: Any, using: str, limit: int, code_only: bool = False) -> list[Hit]:
         response = self._qdrant.query_points(
             collection_name=self._collection,
             query=vector,
             using=using,
-            query_filter=self._filter,
+            query_filter=self._code_only if code_only else self._filter,
             limit=limit,
             with_payload=True,
         )

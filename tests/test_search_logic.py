@@ -17,9 +17,10 @@ from codesearch.evaluation import (
     render_profile,
 )
 from codesearch.indexer import module_name, searchable_text
+from codesearch.languages import is_test_path
 from codesearch.lexical import document_vector, query_vector, tokenize
 from codesearch.models import batch_size_for
-from codesearch.search import Hit, classify, code_names, fuse
+from codesearch.search import Hit, about_tests, classify, code_names, fuse
 from codesearch.timing import Stages
 
 
@@ -207,6 +208,69 @@ def test_batches_shrink_as_texts_get_longer_so_memory_stays_bounded() -> None:
         batch_size_for(longest_characters=10**6, limit=8) == 1
     )  # texts are cut at the model's limit
     assert batch_size_for(longest_characters=0, limit=8) == 8
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/test_auth.py",
+        "tests/client/helpers.py",
+        "Tests/Helpers.py",
+        "package/testing/factories.py",
+        "package/test_models.py",
+        "package/models_test.py",
+        "package/tests.py",
+        "conftest.py",
+        "package/conftest.py",
+    ],
+)
+def test_test_files_are_recognised_by_where_they_are_and_what_they_are_called(path: str) -> None:
+    assert is_test_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "httpx/_client.py",
+        "httpx/_transports/mock.py",
+        "docs/testing.md",
+        "latest/client.py",
+        "contest/app.py",
+        "package/attestation.py",
+        "package/protest_utils.py",
+    ],
+)
+def test_code_that_merely_sounds_like_a_test_is_not_one(path: str) -> None:
+    assert not is_test_path(path)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "which test covers digest authentication",
+        "how is the retry logic tested",
+        "what do the pytest fixtures for the client set up",
+        "what does test_digest_auth check",
+        "how does `TestClient` differ from Client",
+        "where is conftest used",
+    ],
+)
+def test_a_question_is_about_tests_when_it_says_so_or_names_one(question: str) -> None:
+    assert about_tests(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "how are redirects followed",
+        "where is the latest response stored",
+        "how does AsyncClient.send pick a transport",
+        "what makes a request fastest",
+        "how is the attestation header built",
+    ],
+)
+def test_a_question_about_the_code_is_not_about_tests(question: str) -> None:
+    assert not about_tests(question)
 
 
 def test_a_profile_reports_each_stage_with_its_share_of_the_time() -> None:

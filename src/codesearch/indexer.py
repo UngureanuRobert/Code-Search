@@ -36,7 +36,7 @@ from codesearch.domain import (
 )
 from codesearch.gitrepo import GitRepo, TreeEntry
 from codesearch.graph import FileFacts, resolve
-from codesearch.languages import detect_language
+from codesearch.languages import detect_language, is_test_path
 from codesearch.lexical import document_vector, tokenize
 from codesearch.models import Embedder
 
@@ -100,6 +100,8 @@ _CHUNK_FIELDS = (
     ("snapshot_id", models.PayloadSchemaType.INTEGER),
     ("repo", models.PayloadSchemaType.KEYWORD),
     ("path", models.PayloadSchemaType.KEYWORD),
+    # Searches for how something works leave test files out (see `Searcher.hybrid`).
+    ("test", models.PayloadSchemaType.BOOL),
 )
 
 
@@ -393,7 +395,11 @@ def _upsert_points(
                         DENSE: vectors[key],
                         SPARSE: models.SparseVector(indices=indices, values=values),
                     },
-                    payload={**payload, "repo": rows.repo},
+                    payload={
+                        **payload,
+                        "repo": rows.repo,
+                        "test": is_test_path(str(row["path"])),
+                    },
                 )
             )
         qdrant.upsert(collection, points=points)

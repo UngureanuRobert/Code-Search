@@ -35,6 +35,11 @@ export function SearchPanel({ repo }: { repo: string }) {
           <>
             <Timings timings={data.timings} totalMs={data.total_ms} />
             {data.results.length === 0 && <p className="notice">Nothing was found.</p>}
+            {data.tests_left_out && (
+              <p className="hint">
+                Test files were left out. Mention tests in the question to search them too.
+              </p>
+            )}
             {data.results.map((hit) => (
               <CodeCard key={`${hit.path}:${hit.start_line}`} hit={hit} />
             ))}

@@ -24,6 +24,7 @@ from starlette.types import Scope
 from codesearch import __version__, answering
 from codesearch.config import get_settings
 from codesearch.health import Check, run_checks, service_checks
+from codesearch.search import wants_code_only
 from codesearch.service import (
     AnswerError,
     AnswerResult,
@@ -127,6 +128,8 @@ class CodeHit(BaseModel):
 
 class SearchResponse(Timed):
     results: list[CodeHit]
+    tests_left_out: bool
+    """Whether test files were kept out of the candidates, so the page can say so."""
 
 
 class AskRequest(BaseModel):
@@ -300,7 +303,12 @@ def create_app(
         """Search the code of an indexed repository."""
         results, stages = service().search(request.repo, request.query, request.mode, request.limit)
         return SearchResponse.model_validate(
-            {"results": [_code_hit(result) for result in results], **_timed(stages)}
+            {
+                "results": [_code_hit(result) for result in results],
+                "tests_left_out": request.mode in ("hybrid", "rerank")
+                and wants_code_only(request.query),
+                **_timed(stages),
+            }
         )
 
     @app.post("/api/ask")
