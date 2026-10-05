@@ -52,7 +52,7 @@ install_packages() {
   say "System packages (lost at every pod restart, so installed every time)"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
-  apt-get install -y -q --no-install-recommends ca-certificates curl git procps xz-utils tmux postgresql-common
+  apt-get install -y -q --no-install-recommends ca-certificates curl git nano procps xz-utils tmux postgresql-common
   # The PostgreSQL package would create a database under /var/lib, outside
   # /workspace, where the next restart deletes it. This one is created below.
   install -d /etc/postgresql-common/createcluster.d
