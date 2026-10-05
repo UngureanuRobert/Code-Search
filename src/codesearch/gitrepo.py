@@ -16,7 +16,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -25,12 +25,17 @@ from typing import Self
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")  # SHA-1, or SHA-256 repositories
 _REGULAR_FILE_MODES = frozenset({"100644", "100755"})
 
-# `git log` placeholders: hash, author name, author date (ISO 8601), subject, body.
-# Fields and records are separated by control characters that do not occur in
-# commit messages or in the patches of text files.
-_LOG_FORMAT = "%x1e" + "%x1f".join(("%H", "%an", "%aI", "%s", "%b")) + "%x1f"
-_RECORD_SEPARATOR = b""
-_FIELD_SEPARATOR = ""
+# What `git log` prints for each commit: a marker, the hash, then author, date
+# (ISO 8601), subject and body, each followed by a NUL. The patch comes after.
+#
+# A commit message cannot contain a NUL, so the fields cannot be forged from
+# inside one. Files can contain anything, the marker included, but every line
+# of a patch begins with `+`, `-`, a space or a header word. A marker at the
+# very start of a line, followed by a hash and a NUL, is therefore a new commit
+# and nothing else.
+_LOG_FORMAT = "%x1e%H%x00%an%x00%aI%x00%s%x00%b%x00"
+_RECORD_MARKER = b"\n\x1e"
+_RECORD_START = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\x00")
 
 
 class GitError(RuntimeError):
@@ -179,19 +184,14 @@ class GitRepo:
             stderr=subprocess.DEVNULL,
             env=_environment(),
         )
-        assert process.stdout is not None
-        pending = b""
+        stdout = process.stdout
+        assert stdout is not None
         try:
             # Read as a stream: the patches of a long history do not fit comfortably in memory.
-            while block := process.stdout.read(1 << 20):
-                *complete, pending = (pending + block).split(_RECORD_SEPARATOR)
-                for record in complete:
-                    if record:
-                        yield _log_entry(record)
-            if pending:
-                yield _log_entry(pending)
+            for record in _records(iter(lambda: stdout.read(1 << 20), b"")):
+                yield _log_entry(record)
         finally:
-            process.stdout.close()
+            stdout.close()
             status = process.wait()
         if status != 0:
             raise GitError(f"git log failed in {self.path}")
@@ -268,8 +268,43 @@ class BlobReader:
         self.close()
 
 
+def _records(blocks: Iterable[bytes]) -> Iterator[bytes]:
+    """The commits in the output of `git log`, however that output is cut into blocks."""
+    # git starts its output with the marker; the newline in front makes the
+    # first commit look like every later one.
+    pending = b"\n"
+    for block in blocks:
+        *complete, pending = _split_records(pending + block)
+        yield from complete
+    if pending.strip():
+        yield pending.removeprefix(_RECORD_MARKER)
+
+
+def _split_records(data: bytes) -> list[bytes]:
+    """Cut the output of `git log` into commits; the last piece may be incomplete.
+
+    Every piece but the last is a whole commit, without its marker. The last
+    one keeps its marker, so that more output can be appended to it.
+    """
+    records: list[bytes] = []
+    start = 0
+    position = data.find(_RECORD_MARKER)
+    while position != -1:
+        after = position + len(_RECORD_MARKER)
+        # Only a marker followed by a hash starts a commit. Anything else is
+        # the marker character inside a file, where a line happens to begin with it.
+        if _RECORD_START.match(data, after):
+            if position > start:
+                records.append(data[start:position])
+            start = after
+        position = data.find(_RECORD_MARKER, after)
+    tail = data[start:]
+    # The end of the data may cut a marker, or the hash after it, in half.
+    return [*records, _RECORD_MARKER + tail if start else tail]
+
+
 def _log_entry(record: bytes) -> LogEntry:
-    fields = record.decode("utf-8", errors="replace").split(_FIELD_SEPARATOR, 5)
+    fields = record.decode("utf-8", errors="replace").split("\x00", 5)
     if len(fields) != 6:
         raise GitError("unexpected output from git log")
     sha, author, date, subject, body, patch = fields
