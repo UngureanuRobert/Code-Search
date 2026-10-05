@@ -8,9 +8,7 @@ exact and semantic search, and cites `file:line` at a pinned commit.
 > indexing (incremental, driven by a webhook), search, answers with checked
 > citations, impact analysis, history (commits, pull requests, issues) and a
 > web page over all of it. The numbers below come from one small repository
-> and a laptop CPU, and each section says what they do not show. One check is
-> still open: the Docker quick start has been run without the models, not yet
-> with them.
+> and a laptop CPU, and each section says what they do not show.
 
 ![The search tab: a question, the time each stage took, and the results](docs/images/search.jpg)
 
@@ -19,7 +17,7 @@ exact and semantic search, and cites `file:line` at a pinned commit.
 ### Everything in Docker
 
 PostgreSQL, Qdrant, Redis, the API with the web page, and the background
-worker. Docker needs about 6 GB of memory, most of it for the two models.
+worker. Docker needs about 5 GB of memory, most of it for the two models.
 
 ```console
 $ git clone https://github.com/pallets/itsdangerous repos/itsdangerous   # any repository; this one is small
@@ -28,11 +26,22 @@ $ docker compose exec api codesearch index /repos/itsdangerous --repo itsdangero
 $ docker compose exec api codesearch history /repos/itsdangerous --repo itsdangerous
 ```
 
-Then open <http://127.0.0.1:8000>. `dev/from-zero.sh` does exactly this from
-an empty directory and checks every kind of request. The first build downloads
-PyTorch (the image is 2.4 GB), and the first index downloads the embedding
-model. Without a GPU the models run on the CPU: searching by name is
-immediate, searching by meaning with the reranker takes several seconds.
+Then open <http://127.0.0.1:8000>. The first build downloads PyTorch (the
+image is 2.4 GB), and the first index downloads the embedding model.
+
+`dev/from-zero.sh` does exactly this from an empty directory, with only what
+is committed, and then asks the running application one question of each
+kind. It passes. On a virtual machine with 6 CPU cores, 5 GB of memory and no
+GPU:
+
+- indexing the repository (19 files, 140 chunks) took 6 min 48 s, the model
+  download included;
+- reading its history (677 commits, 436 issues and pull requests) took 29
+  minutes, nearly all of it embedding the commit texts on the CPU. Search and
+  impact work before this step; only the History tab needs it.
+
+Without a GPU, searching by name is immediate and searching by meaning with
+the reranker takes several seconds.
 
 The Ask tab calls a paid API and is switched off until there is a key: copy
 `.env.example` to `.env`, set `ANTHROPIC_API_KEY`, and start again. The page
@@ -343,7 +352,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 6 | Reference graph and impact analysis, with a confidence level on every edge | done |
 | 7 | Incremental indexing, GitHub webhook, background workers | done |
 | 8 | History: commits, pull requests and issues linked to files and symbols | done |
-| 9 | Web page, time per stage, Docker image | done; the Docker run with the models is still to be verified |
+| 9 | Web page, time per stage, Docker image | done |
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.
