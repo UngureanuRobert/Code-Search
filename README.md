@@ -5,10 +5,10 @@ it indexes functions, classes and imports rather than windows of text, combines
 exact and semantic search, and cites `file:line` at a pinned commit.
 
 > **Status: in progress.** Indexing (incremental, driven by a webhook), search,
-> answers with checked citations and impact analysis work today and are
-> measured below. History (commits, pull requests, issues) and a web UI are
-> planned; see the [roadmap](#roadmap). Nothing in this README describes a
-> feature that does not exist yet without saying so.
+> answers with checked citations, impact analysis and history (commits, pull
+> requests, issues) work today and are measured below. A web UI is planned;
+> see the [roadmap](#roadmap). Nothing in this README describes a feature
+> that does not exist yet without saying so.
 
 ## Results so far
 
@@ -128,6 +128,103 @@ not followed, and httpx builds its whole public interface that way.
 - A signed push sent to the webhook was queued, picked up by a Celery worker
   and indexed 25 s later, nearly all of it loading the embedding model.
 
+### History
+
+`codesearch history` reads a repository's commits, pull requests and issues;
+`codesearch changes` answers "which change did this?".
+
+- **Commits are linked to definitions, not only to files.** A commit's patch
+  gives the lines it changed. Each changed file is parsed as it was before and
+  after the commit, and every line belongs to the innermost function or class
+  around it. Up to 0.28.1 httpx has 1,499 commits: 4,627 file changes and
+  12,256 definition changes, read in 20 s. `codesearch changes Client.send`
+  lists the commits that changed that method, newest first, from a table.
+- **Checked against git.** For every one of those commits, the files the patch
+  parser finds are exactly the files `git log --name-only` reports. A
+  property-based test builds repositories out of random edits and checks that
+  each commit is attributed to exactly the definitions it was built to change.
+- **Pull requests and issues** come from the GitHub API, without a token:
+  2,728 of them in 28 requests. 1,241 of the 1,244 commits that name a pull
+  request have its text, and 585 links lead from a commit to an issue.
+- **It follows the repository.** Only commits that are not stored yet are
+  read, and only texts that changed are embedded; a full rebuild with every
+  embedding cached takes 18 s. After a force push, the commits that are no
+  longer part of the branch are dropped. The background job that indexes a
+  pushed commit brings the history up to it as well.
+
+Search over history was measured on two sets of questions.
+
+**Changelog set**, 72 questions of the form "which change did X?", reworded
+from httpx's own changelog, which credits a pull request for each entry
+([questions](benchmarks/httpx-history.toml),
+[report](benchmarks/results/history-httpx.md)):
+
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR | ms / query |
+|---|---:|---:|---:|---:|---:|
+| keyword (BM25) | 43.1% | 79.2% | 86.1% | 0.583 | 8 |
+| semantic | 65.3% | 91.7% | 95.8% | 0.757 | 121 |
+| hybrid (fusion only) | 68.1% | 91.7% | 94.4% | 0.777 | 165 |
+| hybrid + rerank | 75.0% | 93.1% | 97.2% | 0.833 | 11,716 |
+
+**Issue set**, 263 questions, none written or chosen by hand. A question is
+the opening of an issue as its reporter wrote it; the answer is the commit
+that says it closes that issue
+([generator](benchmarks/build_issue_questions.py),
+[report](benchmarks/results/history-httpx-issues.md)):
+
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR | ms / query |
+|---|---:|---:|---:|---:|---:|
+| keyword (BM25) | 25.9% | 47.1% | 52.9% | 0.348 | 8 |
+| semantic | 38.0% | 65.8% | 74.5% | 0.500 | 490 |
+| hybrid (fusion only) | 33.1% | 63.1% | 72.6% | 0.455 | 533 |
+| hybrid + rerank | 50.6% | 75.7% | 80.6% | 0.611 | 14,672 |
+
+How these numbers came about:
+
+1. **First measurement**, with the design fixed beforehand. Hybrid + rerank:
+   73.6% / 95.8% Recall@1/@10, MRR 0.821 on the changelog set and 50.6% /
+   80.6%, MRR 0.611 on the issue set.
+2. **One change** followed. "When was Python 3.7 support dropped?" was
+   answered by no mode, although a commit is called "Drop support for Python
+   3.7": the tokenizer discarded single digits, so `3.7` was not a keyword at
+   all. Version numbers are now keywords when history is searched. The code
+   index is left as it was, so its measurements above still stand. Both sets
+   were measured again, and the tables are after this change. With the
+   reranker, the changelog set rose to 75.0% / 97.2%, MRR 0.833, and the issue
+   set did not move; without it, keyword search and fusion gained on both.
+
+What to keep in mind:
+
+- Fusion alone is not clearly better than semantic search. On the changelog
+  set it is ahead at the top (68.1% against 65.3% Recall@1) and behind at
+  Recall@10; on the issue set it is behind throughout. Keyword search is the
+  weak partner here, and the consistent gain comes from the reranker.
+- The changelog set flatters the system: a commit's subject often says what
+  its changelog entry says. The issue set is the harder and more honest one,
+  and there the right commit is first for about half of the questions.
+- The content of patches is not indexed. A commit is found through its
+  message, its pull request and the names of what it changed. Two changelog
+  questions fail for that reason: the commits are called "Add missing
+  argument" and "Concise URL instantiation".
+- The issue set's answers are as good as the "Fixes #123" links people wrote,
+  and some issues are design notes rather than reports.
+- Both sets have been looked at now. The next change to history search needs
+  new questions.
+- Reranking takes 11 to 14 s per question on a laptop CPU, because commit
+  texts are longer than code chunks. Embedding the 1,453 commit texts took
+  about an hour and a half the first time, and the run died twice for lack of
+  memory until batches were sized by the length of their longest text.
+
+Two defects were found by tests that generate their own inputs, not by
+reading the code:
+
+- Git shows a function that did not change as removed and added back when
+  the functions around it come and go. Such a function was being counted as
+  changed; now a definition whose text is the same before and after is not.
+- The chunker, written in phase 2, could exceed its size budget on
+  broken code with several definitions on one line. Twenty thousand further
+  random inputs pass after the fix, and the chunks of httpx are unchanged.
+
 ## Design
 
 Each decision is written up with its context, consequences and the
@@ -157,7 +254,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 5 | Answers with validated `file:line` citations | done |
 | 6 | Reference graph and impact analysis, with a confidence level on every edge | done |
 | 7 | Incremental indexing, GitHub webhook, background workers | done |
-| 8 | History: commits, pull requests and issues linked to files and symbols | planned |
+| 8 | History: commits, pull requests and issues linked to files and symbols | done |
 | 9 | Web UI, tracing, Docker images | planned |
 
 The benchmark comes before the retrieval improvements on purpose: every later
@@ -201,13 +298,28 @@ $ vagrant ssh -c "cd /workspace && docker compose up -d"
 
 ```
 src/codesearch/
-  domain.py       value objects: Span, Symbol, Import, Chunk, FileAnalysis
+  domain.py       value objects: Span, Symbol, Import, Reference, Chunk, FileAnalysis
   text.py         LineIndex: byte offsets <-> lines, and the size measure
-  gitrepo.py      read-only access to git objects
+  gitrepo.py      read-only access to git objects and to the commit log
   languages/      per-language extractors and the registry
-  chunking.py     tree-based chunker and the line-window baseline
+  chunking.py     tree-based chunker, Markdown sections, the line-window baseline
   analysis.py     analyze(): bytes in, FileAnalysis out
+  store.py        PostgreSQL: the source of truth for the index and the history
+  lexical.py      code-aware tokens and BM25 weights
+  models.py       embedder and reranker behind two small interfaces
+  indexer.py      bring a repository's index to a commit, incrementally
+  graph.py        resolve references into edges; impact analysis
+  graphcheck.py   compare the graph with Jedi
+  history.py      commits, the definitions they changed, pull requests, issues
+  github.py       read issues and pull requests from the GitHub API
+  search.py       symbol, keyword and semantic search, fusion, reranking
+  answering.py    answers from retrieved sources, with checked citations
+  evaluation.py   benchmarks: questions, hit rules, Recall@K, MRR
+  api.py          HTTP API: health check and the GitHub webhook
+  worker.py       Celery job that indexes a pushed commit
   cli.py          the `codesearch` command
+migrations/       database schema, one hand-written SQL step per change
+benchmarks/       question sets and the reports they produced
 tests/
   invariants.py   properties every chunking must satisfy
 docs/adr/         architecture decision records
