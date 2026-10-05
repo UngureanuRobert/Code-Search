@@ -189,6 +189,10 @@ class Searcher:
         assert self._reranker is not None
         with self._engine.connect() as connection:
             rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
+        # The order of writes keeps points and rows together. Should the two
+        # stores disagree anyway, a result without its text is left out
+        # rather than failing the whole search; `codesearch verify` finds it.
+        hits = [hit for hit in hits if hit.chunk_id in rows]
         texts = [
             searchable_text(
                 hit.path,

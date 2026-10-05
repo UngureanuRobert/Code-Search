@@ -172,7 +172,7 @@ def index(
             echo=typer.echo,
             full=full,
         )
-    except GitError as error:
+    except (GitError, store.RepositoryBusyError) as error:
         _fail(str(error))
     typer.echo(
         f"index at {report.commit_sha[:12]}: {report.files} files "
@@ -558,7 +558,7 @@ def history(
             full=full,
             echo=typer.echo,
         )
-    except GitError as error:
+    except (GitError, store.RepositoryBusyError) as error:
         _fail(str(error))
     typer.echo(
         f"history at {report.head_sha[:12]}: {report.commits} commits ({report.added} new), "
@@ -666,6 +666,64 @@ def evaluate_history_benchmark(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(report, encoding="utf-8")
         output.with_suffix(".jsonl").write_text(render_ranks(questions, results), encoding="utf-8")
+
+
+@app.command()
+def verify(
+    name: NameOption,
+    repair: Annotated[
+        bool,
+        typer.Option("--repair", help="Delete stray points and mark what is missing to be redone."),
+    ] = False,
+) -> None:
+    """Check that PostgreSQL and the search index agree about a repository.
+
+    Exits with status 1 when they do not. With --repair the differences are
+    prepared for the next `index` or `history` run, which rewrites them.
+    """
+    from qdrant_client import QdrantClient
+
+    from codesearch import store
+    from codesearch.config import get_settings
+    from codesearch.verify import check_history, check_index, repair_history, repair_index
+
+    settings = get_settings()
+    engine = store.get_engine()
+    qdrant = QdrantClient(url=settings.qdrant_url)
+    checks = (
+        (check_index, repair_index, settings.qdrant_collection, "index"),
+        (check_history, repair_history, settings.qdrant_history_collection, "history"),
+    )
+    found_any = consistent = True
+    for check, fix, collection, command in checks:
+        found = check(name, engine, qdrant, collection)
+        if found is None:
+            continue
+        found_any = False
+        state = "consistent" if found.consistent else "NOT consistent"
+        typer.echo(f"{found.what}: {found.expected} rows, {found.points} points, {state}")
+        if found.updating_to:
+            typer.echo(f"  an update to {found.updating_to[:12]} did not finish")
+        if found.pending:
+            typer.echo(f"  {len(found.pending)} files left half written: {_some(found.pending)}")
+        if found.missing:
+            typer.echo(f"  {len(found.missing)} rows have no point: {_some(found.missing)}")
+        if found.orphans:
+            typer.echo(f"  {len(found.orphans)} points have no row: {_some(found.orphans)}")
+        if not found.consistent:
+            consistent = False
+            if repair:
+                fix(name, engine, qdrant, collection)
+                typer.echo(f"  prepared for repair; run `codesearch {command}` to finish it")
+    if found_any:
+        _fail(f"nothing is stored for {name!r}")
+    if not consistent:
+        raise typer.Exit(code=1)
+
+
+def _some(items: Sequence[str], shown: int = 3) -> str:
+    more = f" and {len(items) - shown} more" if len(items) > shown else ""
+    return ", ".join(items[:shown]) + more
 
 
 @app.command("profile")

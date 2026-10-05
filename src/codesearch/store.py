@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
@@ -15,12 +16,19 @@ from codesearch.config import get_settings
 Row = Mapping[str, Any]
 
 
+class RepositoryBusyError(RuntimeError):
+    """Another process is changing what is stored for this repository."""
+
+
 @dataclass(frozen=True, slots=True)
 class Snapshot:
     id: int
     repo: str
     commit_sha: str
+    """The commit the index was last brought to completely."""
     embedding_model: str
+    updating_to: str | None = None
+    """The commit an update that has not finished is moving the index to."""
 
 
 @lru_cache
@@ -32,7 +40,7 @@ def find_snapshot(connection: Connection, repo: str) -> Snapshot | None:
     """The most recently indexed snapshot of ``repo``."""
     row = connection.execute(
         text(
-            "SELECT id, repo, commit_sha, embedding_model FROM snapshots "
+            "SELECT id, repo, commit_sha, embedding_model, updating_to FROM snapshots "
             "WHERE repo = :repo ORDER BY created_at DESC, id DESC LIMIT 1"
         ),
         {"repo": repo},
@@ -40,15 +48,47 @@ def find_snapshot(connection: Connection, repo: str) -> Snapshot | None:
     return Snapshot(*row) if row else None
 
 
-def open_snapshot(connection: Connection, repo: str, commit_sha: str, model: str) -> int:
-    """Point the repository's index at ``commit_sha``, creating it on first use."""
+@contextmanager
+def repo_lock(engine: Engine, name: str, wait: bool = False) -> Iterator[None]:
+    """Hold the lock called ``name`` while the block runs.
+
+    Two processes that index the same repository at once would each delete
+    and write the other's rows and points. This is an advisory lock in
+    PostgreSQL: it belongs to one connection and goes away with it, so a
+    process that dies cannot leave it held.
+
+    With ``wait`` the call blocks until the lock is free; without it, a lock
+    held elsewhere raises `RepositoryBusyError` at once.
+    """
+    key = "hashtextextended(:name, 0)"
+    with engine.connect() as connection:
+        if wait:
+            connection.execute(text(f"SELECT pg_advisory_lock({key})"), {"name": name})
+        elif not connection.execute(
+            text(f"SELECT pg_try_advisory_lock({key})"), {"name": name}
+        ).scalar_one():
+            raise RepositoryBusyError(f"another process holds the lock {name!r}")
+        connection.commit()  # the lock stays with the connection, not with a transaction
+        try:
+            yield
+        finally:
+            connection.execute(text(f"SELECT pg_advisory_unlock({key})"), {"name": name})
+            connection.commit()
+
+
+def begin_update(connection: Connection, repo: str, commit_sha: str, model: str) -> int:
+    """Record that the index of ``repo`` is being moved to ``commit_sha``.
+
+    The index is created on first use. The commit it is *at* stays as it was
+    until `finish_update`: an update that dies half way must not look done.
+    """
     return int(
         connection.execute(
             text(
-                "INSERT INTO snapshots (repo, commit_sha, embedding_model) "
-                "VALUES (:repo, :commit, :model) "
-                "ON CONFLICT (repo) DO UPDATE SET commit_sha = EXCLUDED.commit_sha, "
-                "embedding_model = EXCLUDED.embedding_model, created_at = now() "
+                "INSERT INTO snapshots (repo, commit_sha, embedding_model, updating_to) "
+                "VALUES (:repo, :commit, :model, :commit) "
+                "ON CONFLICT (repo) DO UPDATE SET updating_to = EXCLUDED.updating_to, "
+                "embedding_model = EXCLUDED.embedding_model "
                 "RETURNING id"
             ),
             {"repo": repo, "commit": commit_sha, "model": model},
@@ -56,16 +96,56 @@ def open_snapshot(connection: Connection, repo: str, commit_sha: str, model: str
     )
 
 
+def finish_update(connection: Connection, snapshot_id: int, commit_sha: str) -> None:
+    """The update is whole: its files are searchable and the index is at ``commit_sha``."""
+    connection.execute(
+        text("UPDATE files SET state = 'ready' WHERE snapshot_id = :snapshot AND state <> 'ready'"),
+        {"snapshot": snapshot_id},
+    )
+    connection.execute(
+        text(
+            "UPDATE snapshots SET commit_sha = :commit, updating_to = NULL, created_at = now() "
+            "WHERE id = :snapshot"
+        ),
+        {"snapshot": snapshot_id, "commit": commit_sha},
+    )
+
+
 _FILE_TABLES = ("files", "symbols", "chunks", "imports", "refs")
 
 
 def indexed_files(connection: Connection, snapshot_id: int) -> dict[str, str]:
-    """path -> blob SHA of every file currently in the index."""
+    """path -> blob SHA of every file that is completely indexed.
+
+    A file an interrupted run left 'pending' is not among them, which is what
+    makes the next run do it again.
+    """
     result = connection.execute(
-        text("SELECT path, blob_sha FROM files WHERE snapshot_id = :snapshot"),
+        text("SELECT path, blob_sha FROM files WHERE snapshot_id = :snapshot AND state = 'ready'"),
         {"snapshot": snapshot_id},
     )
     return {row.path: row.blob_sha for row in result}
+
+
+def pending_files(connection: Connection, snapshot_id: int) -> list[str]:
+    """Files whose rows or search points may be half written."""
+    result = connection.execute(
+        text(
+            "SELECT path FROM files WHERE snapshot_id = :snapshot AND state = 'pending' "
+            "ORDER BY path"
+        ),
+        {"snapshot": snapshot_id},
+    )
+    return [row.path for row in result]
+
+
+def mark_pending(connection: Connection, snapshot_id: int, paths: Sequence[str] | None) -> None:
+    """Say that ``paths`` (None: every file) are about to be changed, before changing them."""
+    condition = "" if paths is None else " AND path = ANY(:paths)"
+    connection.execute(
+        text(f"UPDATE files SET state = 'pending' WHERE snapshot_id = :snapshot{condition}"),
+        {"snapshot": snapshot_id, "paths": list(paths or ())},
+    )
 
 
 def delete_paths(connection: Connection, snapshot_id: int, paths: Sequence[str] | None) -> None:
@@ -355,11 +435,37 @@ def next_commit_position(connection: Connection, repo: str) -> int:
     )
 
 
-def clear_search_texts(connection: Connection, repo: str) -> None:
-    """Mark every commit as absent from the search index, so that all are written again."""
+def clear_search_texts(
+    connection: Connection, repo: str, shas: Sequence[str] | None = None
+) -> None:
+    """Mark commits (None: all of them) as absent from the search index, to be written again."""
+    condition = "" if shas is None else " AND sha = ANY(:shas)"
     connection.execute(
-        text("UPDATE commits SET search_text = NULL WHERE repo = :repo"), {"repo": repo}
+        text(f"UPDATE commits SET search_text = NULL WHERE repo = :repo{condition}"),
+        {"repo": repo, "shas": list(shas or ())},
     )
+
+
+def searchable_commits(connection: Connection, repo: str) -> list[str]:
+    """Commits that were written to the search index, as far as PostgreSQL knows."""
+    result = connection.execute(
+        text("SELECT sha FROM commits WHERE repo = :repo AND search_text IS NOT NULL"),
+        {"repo": repo},
+    )
+    return [row.sha for row in result]
+
+
+def searchable_chunks(connection: Connection, snapshot_id: int) -> dict[str, str]:
+    """chunk id -> path, for the chunks of files that are completely indexed."""
+    result = connection.execute(
+        text(
+            "SELECT c.id::text AS id, c.path FROM chunks c JOIN files f "
+            "ON f.snapshot_id = c.snapshot_id AND f.path = c.path "
+            "WHERE c.snapshot_id = :snapshot AND f.state = 'ready'"
+        ),
+        {"snapshot": snapshot_id},
+    )
+    return {row.id: row.path for row in result}
 
 
 def commit_shas(connection: Connection, repo: str) -> frozenset[str]:

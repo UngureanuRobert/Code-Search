@@ -141,13 +141,44 @@ def index_repository(
     collection: str,
     echo: Callable[[str], None] = lambda message: None,
     full: bool = False,
+    wait_for_lock: bool = False,
 ) -> IndexReport:
     """Bring the index of ``repo_name`` to ``rev``.
 
     Only files whose content changed since the indexed commit are processed,
     unless ``full`` is set or the embedding model is not the one the index was
     built with, in which case everything is rebuilt.
+
+    One process at a time does this for a repository. A second one waits if
+    ``wait_for_lock`` is set and otherwise fails with `RepositoryBusyError`.
     """
+    with store.repo_lock(engine, f"index:{repo_name}", wait=wait_for_lock):
+        return _index(repo_path, rev, repo_name, embedder, engine, qdrant, collection, echo, full)
+
+
+def _index(
+    repo_path: Path,
+    rev: str,
+    repo_name: str,
+    embedder: Embedder,
+    engine: Engine,
+    qdrant: QdrantClient,
+    collection: str,
+    echo: Callable[[str], None],
+    full: bool,
+) -> IndexReport:
+    # PostgreSQL and Qdrant cannot be written in one transaction, so the steps
+    # are ordered such that stopping after any of them leaves a state the next
+    # run recognises and repairs:
+    #
+    #   1. PostgreSQL: mark the files about to be touched as pending
+    #   2. Qdrant:     delete their points
+    #   3. PostgreSQL: replace their rows (still pending)
+    #   4. Qdrant:     write the new points
+    #   5. PostgreSQL: mark them ready, and the index as being at the commit
+    #
+    # Only ready files count as indexed. And points are deleted before rows and
+    # written after them, so a search never finds a point without its row.
     started = time.perf_counter()
     git = GitRepo(repo_path)
     commit = git.resolve(rev)
@@ -163,8 +194,12 @@ def index_repository(
             snapshot is not None and not full and snapshot.embedding_model == embedder.name
         )
         known = store.indexed_files(connection, snapshot.id) if snapshot and incremental else {}
+        # What an interrupted run left half done is done again, whatever its content.
+        unfinished = (
+            store.pending_files(connection, snapshot.id) if snapshot and incremental else []
+        )
     changed = [path for path, entry in entries.items() if known.get(path) != entry.blob_sha]
-    removed = [path for path in known if path not in entries]
+    removed = [path for path in dict.fromkeys([*known, *unfinished]) if path not in entries]
 
     analyzed: list[tuple[TreeEntry, FileAnalysis]] = []
     with git.blobs() as blobs:
@@ -177,28 +212,36 @@ def index_repository(
     ensure_collection(qdrant, collection, embedder.dimension)
     stale = [*changed, *removed] if incremental else None  # None: drop everything
     rows = _Rows(repo_name)
-    with engine.begin() as connection:
-        snapshot_id = store.open_snapshot(connection, repo_name, commit, embedder.name)
-        store.delete_paths(connection, snapshot_id, stale)
-        rows.fill(snapshot_id, analyzed)
-        for table, table_rows in rows.tables.items():
-            store.add_rows(connection, table, table_rows)
-        edges = _edge_rows(snapshot_id, store.load_graph_inputs(connection, snapshot_id))
-        store.replace_edges(connection, snapshot_id, edges)
-        total_files = len(store.indexed_files(connection, snapshot_id))
+
+    with engine.begin() as connection:  # 1
+        snapshot_id = store.begin_update(connection, repo_name, commit, embedder.name)
+        store.mark_pending(connection, snapshot_id, stale)
 
     conditions: list[Any] = [
         models.FieldCondition(key="repo", match=models.MatchValue(value=repo_name))
     ]
     if stale is not None:
         conditions.append(models.FieldCondition(key="path", match=models.MatchAny(any=stale)))
-    if stale is None or stale:
+    if stale is None or stale:  # 2
         qdrant.delete(
             collection,
             points_selector=models.FilterSelector(filter=models.Filter(must=conditions)),
         )
 
-    embedded = _upsert_points(rows, snapshot_id, embedder, engine, qdrant, collection, echo)
+    with engine.begin() as connection:  # 3
+        store.delete_paths(connection, snapshot_id, stale)
+        rows.fill(snapshot_id, analyzed)
+        for table, table_rows in rows.tables.items():
+            store.add_rows(connection, table, table_rows)
+        edges = _edge_rows(snapshot_id, store.load_graph_inputs(connection, snapshot_id))
+        store.replace_edges(connection, snapshot_id, edges)
+
+    embedded = _upsert_points(rows, snapshot_id, embedder, engine, qdrant, collection, echo)  # 4
+
+    with engine.begin() as connection:  # 5
+        store.finish_update(connection, snapshot_id, commit)
+        total_files = len(store.indexed_files(connection, snapshot_id))
+
     return IndexReport(
         snapshot_id=snapshot_id,
         commit_sha=commit,
@@ -226,7 +269,13 @@ class _Rows:
         for entry, analysis in analyzed:
             base = {"snapshot_id": snapshot_id, "path": entry.path}
             self.tables["files"].append(
-                {**base, "blob_sha": entry.blob_sha, "language": analysis.language}
+                {
+                    **base,
+                    "blob_sha": entry.blob_sha,
+                    "language": analysis.language,
+                    # Not searchable yet: its points are written after its rows.
+                    "state": "pending",
+                }
             )
             module = module_name(entry.path)
             by_qualname: dict[str, Symbol] = {}

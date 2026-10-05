@@ -189,6 +189,30 @@ not followed, and httpx builds its whole public interface that way.
 - A signed push sent to the webhook was queued, picked up by a Celery worker
   and indexed 25 s later, nearly all of it loading the embedding model.
 
+### Staying consistent
+
+Indexing writes two stores that cannot share a transaction: PostgreSQL and
+Qdrant.
+
+- **An interrupted update repairs itself.** The writes are ordered so that
+  stopping after any one of them leaves a state the next run recognises. A
+  file is marked pending before its search points are touched and ready only
+  once they are written, and only ready files count as indexed. A test stops
+  an update at each of its five steps and then asks the next run for the same
+  commit, an older one or a newer one: fifteen cases, each ending in exactly
+  what indexing from scratch produces. With the protection switched off, five
+  of them fail.
+- **A search never finds a result without its text.** Points are deleted
+  before the rows they belong to, and written after them.
+- **One process at a time indexes a repository.** A second one waits, or is
+  told the repository is busy.
+- **Push messages can arrive late, twice or out of order.** The worker indexes
+  where the branch is when it gets to the job, so they all lead to the same
+  place, and a branch that was rewritten is followed.
+- **`codesearch verify`** compares the two stores, and `--repair` prepares what
+  differs to be written again. On the httpx index they agree: 1,512 chunks and
+  1,512 points, 1,499 commits and 1,499 points.
+
 ### History
 
 `codesearch history` reads a repository's commits, pull requests and issues;
@@ -360,6 +384,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 7 | Incremental indexing, GitHub webhook, background workers | done |
 | 8 | History: commits, pull requests and issues linked to files and symbols | done |
 | 9 | Web page, time per stage, Docker image | done |
+| 10 | Hardening: safe writes to both stores, one indexer per repository, push order, `verify` | done |
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.
@@ -430,6 +455,7 @@ src/codesearch/
   graph.py        resolve references into edges; impact analysis
   graphcheck.py   compare the graph with Jedi
   history.py      commits, the definitions they changed, pull requests, issues
+  verify.py       compare PostgreSQL with the search index, and repair differences
   github.py       read issues and pull requests from the GitHub API
   search.py       symbol, keyword and semantic search, fusion, reranking
   answering.py    answers from retrieved sources, with checked citations

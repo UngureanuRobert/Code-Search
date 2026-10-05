@@ -39,11 +39,12 @@ from codesearch.service import (
 )
 from codesearch.timing import Stages
 
-# Queues the indexing of (repository name, commit) and returns the job's id.
-Enqueue = Callable[[str, str], str]
+# Queues the indexing of (repository name, pushed commit, branch) and returns the job's id.
+Enqueue = Callable[[str, str, str], str]
 
 _REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 # Anchored: a pattern on a field only has to match somewhere in the value.
 RepoName = Annotated[str, StringConstraints(pattern=f"^{_REPO_NAME.pattern}$", max_length=100)]
@@ -215,12 +216,12 @@ def _code_hit(result: CodeResult) -> dict[str, object]:
     }
 
 
-def _enqueue_with_celery(repo_name: str, commit: str) -> str:
+def _enqueue_with_celery(repo_name: str, commit: str, branch: str) -> str:
     # Imported on first use: the web process should not connect to the queue
     # at import time, and most requests never need it.
     from codesearch.worker import index_commit
 
-    return str(index_commit.delay(repo_name, commit).id)
+    return str(index_commit.delay(repo_name, commit, branch).id)
 
 
 def create_app(
@@ -404,13 +405,16 @@ def create_app(
         try:
             payload = json.loads(body)
             name = str(payload["repository"]["name"])
-            default_ref = f"refs/heads/{payload['repository']['default_branch']}"
+            branch = str(payload["repository"]["default_branch"])
             ref, commit = str(payload["ref"]), str(payload["after"])
         except (ValueError, KeyError, TypeError):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "not a push payload") from None
 
-        if ref != default_ref:
+        if ref != f"refs/heads/{branch}":
             return WebhookResult(status="ignored", detail="not the default branch")
+        # The branch name ends up in a git revision, so it must look like one.
+        if not _BRANCH.fullmatch(branch) or ".." in branch:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "not a push payload")
         if not _COMMIT.fullmatch(commit) or set(commit) == {"0"}:
             return WebhookResult(status="ignored", detail="no commit to index")
         # The name becomes a directory under repos_dir, so it must be a plain
@@ -418,7 +422,9 @@ def create_app(
         if not _REPO_NAME.fullmatch(name) or not (settings.repos_dir / name).is_dir():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown repository")
 
-        job = (enqueue or _enqueue_with_celery)(name, commit)
+        # The worker indexes where the branch is when it gets to the job, so a
+        # message that arrives late or twice cannot move the index backwards.
+        job = (enqueue or _enqueue_with_celery)(name, commit, branch)
         return WebhookResult(status="queued", detail=job)
 
     # Last, so that it only answers what no route above did. The page is a

@@ -31,23 +31,26 @@ class Sandbox:
         self.collection = f"test_{self.tag}"
         self.embedder = CountingEmbedder(f"fake-{self.tag}")
 
-    def index(self, repo: RepoBuilder, rev: str, name: str, full: bool = False) -> IndexReport:
+    def index(
+        self, repo: RepoBuilder, rev: str, name: str, full: bool = False, **overrides: Any
+    ) -> IndexReport:
+        """Index with the sandbox's own embedder and client, unless a test swaps one in."""
+        options = {"embedder": self.embedder, "qdrant": self.qdrant, **overrides}
         return index_repository(
             repo.root,
             rev,
             f"{name}-{self.tag}",
-            embedder=self.embedder,
             engine=self.engine,
-            qdrant=self.qdrant,
             collection=self.collection,
             full=full,
+            **options,
         )
 
     def state(self, name: str) -> dict[str, Any]:
         """Everything stored for a repository, in a form two repositories can be compared by."""
         repo = f"{name}-{self.tag}"
         queries = {
-            "files": "SELECT path, blob_sha, language FROM files",
+            "files": "SELECT path, blob_sha, language, state FROM files",
             "symbols": "SELECT path, qualname, fullname, kind, start_line, end_line, signature, "
             "docstring, bases FROM symbols",
             "chunks": "SELECT path, start_line, end_line, kind, symbol, text FROM chunks",

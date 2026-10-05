@@ -43,33 +43,49 @@ def _embedder(model: str) -> Embedder:
 
 
 @celery.task(name="codesearch.index_commit")
-def index_commit(repo_name: str, commit: str) -> dict[str, Any]:
-    """Fetch a repository's new commits and bring its index and its history to ``commit``."""
+def index_commit(repo_name: str, commit: str, branch: str | None = None) -> dict[str, Any]:
+    """Fetch a repository's new commits and bring its index and its history up to date.
+
+    With ``branch``, what gets indexed is where that branch is on the remote
+    now, not ``commit``. Messages about pushes can arrive late, twice or out of
+    order; the branch has one tip, and every one of those messages leads to it.
+    Without ``branch`` the commit itself is indexed.
+    """
     settings = get_settings()
     path = settings.repos_dir / repo_name
-    GitRepo(path).fetch()
+    git = GitRepo(path)
+    git.fetch()
+    target = commit if branch is None else git.resolve(f"refs/remotes/origin/{branch}")
     embedder = _embedder(settings.embedding_model)
     qdrant = QdrantClient(url=settings.qdrant_url)
+    # Jobs for one repository are done one after the other: a second job waits
+    # for the first instead of working on the same rows and points.
     report = index_repository(
         path,
-        commit,
+        target,
         repo_name,
         embedder=embedder,
         engine=store.get_engine(),
         qdrant=qdrant,
         collection=settings.qdrant_collection,
+        wait_for_lock=True,
     )
     # The same push that changes the code adds to the history. A failure to
     # reach GitHub is reported in the result and does not fail the job.
     token = settings.github_token
     history = update_history(
         path,
-        commit,
+        target,
         repo_name,
         embedder=embedder,
         engine=store.get_engine(),
         qdrant=qdrant,
         collection=settings.qdrant_history_collection,
         token=token.get_secret_value() if token else None,
+        wait_for_lock=True,
     )
-    return {**dataclasses.asdict(report), "history": dataclasses.asdict(history)}
+    return {
+        **dataclasses.asdict(report),
+        "requested": commit,
+        "history": dataclasses.asdict(history),
+    }

@@ -342,13 +342,52 @@ def update_history(
     full: bool = False,
     echo: Callable[[str], None] = lambda message: None,
     get: github.Get = github.http_get,
+    wait_for_lock: bool = False,
 ) -> HistoryReport:
     """Bring the stored history of ``repo_name`` up to ``rev``.
 
     Reads the commits that are not stored yet, the issues and pull requests
     that changed on GitHub since the last run, and indexes for search every
     commit whose text is new or different. ``full`` reads all commits again.
+
+    One process at a time does this for a repository; see `index_repository`.
     """
+    with store.repo_lock(engine, f"history:{repo_name}", wait=wait_for_lock):
+        return _update(
+            repo_path,
+            rev,
+            repo_name,
+            embedder,
+            engine,
+            qdrant,
+            collection,
+            use_github,
+            token,
+            full,
+            echo,
+            get,
+        )
+
+
+def point_id(repo_name: str, sha: str) -> str:
+    """The id of a commit's point in the search index: the same commit, the same point."""
+    return str(uuid.uuid5(_NAMESPACE, f"{repo_name}:{sha}"))
+
+
+def _update(
+    repo_path: Path,
+    rev: str,
+    repo_name: str,
+    embedder: Embedder,
+    engine: Engine,
+    qdrant: QdrantClient,
+    collection: str,
+    use_github: bool,
+    token: str | None,
+    full: bool,
+    echo: Callable[[str], None],
+    get: github.Get,
+) -> HistoryReport:
     started = time.perf_counter()
     git = GitRepo(repo_path)
     head = git.resolve(rev)
@@ -430,9 +469,7 @@ def _drop_unreachable(
         store.delete_commit_shas(connection, repo_name, orphans)
     qdrant.delete(
         collection,
-        points_selector=models.PointIdsList(
-            points=[str(uuid.uuid5(_NAMESPACE, f"{repo_name}:{sha}")) for sha in orphans]
-        ),
+        points_selector=models.PointIdsList(points=[point_id(repo_name, sha) for sha in orphans]),
     )
 
 
@@ -578,7 +615,7 @@ def _index_commits(
             touched = [name for names in changes.get(sha, {}).values() for name in names]
             points.append(
                 models.PointStruct(
-                    id=str(uuid.uuid5(_NAMESPACE, f"{repo_name}:{sha}")),
+                    id=point_id(repo_name, sha),
                     vector={
                         DENSE: vectors[hashes[sha]],
                         SPARSE: models.SparseVector(indices=indices, values=values),

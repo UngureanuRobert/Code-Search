@@ -315,6 +315,7 @@ class Service:
                 str(rows[hit.chunk_id]["text"]),
             )
             for hit in hits
+            if hit.chunk_id in rows  # see Searcher._rerank
         ]
 
     def _embedder(self, name: str, stages: Stages) -> Embedder:
