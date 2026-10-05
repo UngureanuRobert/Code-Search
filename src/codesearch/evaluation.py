@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import time
 import tomllib
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import Connection
 
 from codesearch import store
 from codesearch.answering import Answer, Source
-from codesearch.search import Hit
+from codesearch.search import CommitHit, Hit
 
 Search = Callable[[str], list[Hit]]
+HistorySearch = Callable[[str], Sequence[CommitHit]]
 CUTOFFS = (1, 5, 10)
 
 
@@ -43,6 +45,8 @@ class ModeResult:
     mrr: float
     milliseconds: float
     recall_by_category: Mapping[str, float]
+    ranks: Mapping[str, int | None] = field(default_factory=dict)
+    """Per question id, the position of the first correct result; None if there was none."""
 
 
 def load_questions(path: Path) -> list[Question]:
@@ -112,12 +116,64 @@ def evaluate(
     echo: Callable[[str], None] = lambda message: None,
 ) -> dict[str, ModeResult]:
     """Run every question through every mode. Each mode must return at least 10 results."""
+
+    def rank_with(search: Search) -> Callable[[Question], int | None]:
+        return lambda question: first_hit_rank(search(question.text), targets[question.id])
+
+    return _run(questions, {name: rank_with(search) for name, search in modes.items()}, echo)
+
+
+def resolve_commit_targets(connection: Connection, repo: str, question: Question) -> frozenset[str]:
+    """Turn ``#123`` (a pull request) and commit hash prefixes into commit hashes.
+
+    As with code, an expected answer that is not in the stored history is an
+    error, not a miss.
+    """
+    shas: set[str] = set()
+    for spec in question.expect:
+        if spec.startswith("#"):
+            found = store.commits_of_pull_request(connection, repo, int(spec[1:]))
+        else:
+            found = store.commits_with_prefix(connection, repo, spec)
+        if not found:
+            raise ValueError(f"{question.id}: no commit for {spec!r}")
+        shas.update(found)
+    return frozenset(shas)
+
+
+def evaluate_history(
+    questions: Sequence[Question],
+    targets: Mapping[str, frozenset[str]],
+    modes: Mapping[str, HistorySearch],
+    echo: Callable[[str], None] = lambda message: None,
+) -> dict[str, ModeResult]:
+    """Run every question about a change through every mode of history search.
+
+    A result counts if it is a commit that made the change: one of the
+    expected commits, or a commit of one of the expected pull requests.
+    """
+
+    def rank_with(search: HistorySearch) -> Callable[[Question], int | None]:
+        def rank(question: Question) -> int | None:
+            hits = search(question.text)
+            expected = targets[question.id]
+            return next((n for n, hit in enumerate(hits, start=1) if hit.sha in expected), None)
+
+        return rank
+
+    return _run(questions, {name: rank_with(search) for name, search in modes.items()}, echo)
+
+
+def _run(
+    questions: Sequence[Question],
+    modes: Mapping[str, Callable[[Question], int | None]],
+    echo: Callable[[str], None],
+) -> dict[str, ModeResult]:
+    """Time each mode over all questions; a mode gives the rank of its first correct result."""
     results = {}
-    for name, search in modes.items():
-        ranks: dict[str, int | None] = {}
+    for name, rank in modes.items():
         started = time.perf_counter()
-        for question in questions:
-            ranks[question.id] = first_hit_rank(search(question.text), targets[question.id])
+        ranks = {question.id: rank(question) for question in questions}
         elapsed = time.perf_counter() - started
         results[name] = _summarize(questions, ranks, elapsed)
         echo(f"{name}: done in {elapsed:.0f}s")
@@ -138,7 +194,26 @@ def _summarize(
         mrr=sum(1 / rank for rank in found if rank <= max(CUTOFFS)) / total,
         milliseconds=1000 * elapsed / total,
         recall_by_category={name: sum(hits) / len(hits) for name, hits in by_category.items()},
+        ranks=dict(ranks),
     )
+
+
+def render_ranks(questions: Sequence[Question], results: Mapping[str, ModeResult]) -> str:
+    """One JSON line per question with the rank it got in each mode.
+
+    The report gives averages; this is what shows which questions a mode gets wrong.
+    """
+    lines = [
+        json.dumps(
+            {
+                "id": question.id,
+                "category": question.category,
+                "ranks": {name: result.ranks.get(question.id) for name, result in results.items()},
+            }
+        )
+        for question in questions
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def render_report(

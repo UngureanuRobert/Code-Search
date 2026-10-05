@@ -18,7 +18,7 @@ from codesearch.languages import detect_language
 
 if TYPE_CHECKING:
     from codesearch.answering import Source
-    from codesearch.search import Searcher
+    from codesearch.search import HistorySearcher, Searcher
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -136,6 +136,9 @@ def serve(
 
 NameOption = Annotated[str, typer.Option("--repo", help="Name the repository is indexed under.")]
 _EXPLAIN_SOURCES = 10
+# How much of a commit `changes` prints under its subject line.
+_SHOWN_FILES = 4
+_SHOWN_NAMES = 4
 
 
 @app.command()
@@ -219,6 +222,7 @@ def evaluate_benchmark(
         Search,
         evaluate,
         load_questions,
+        render_ranks,
         render_report,
         resolve_targets,
     )
@@ -247,6 +251,7 @@ def evaluate_benchmark(
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(report, encoding="utf-8")
+        output.with_suffix(".jsonl").write_text(render_ranks(questions, results), encoding="utf-8")
 
 
 @app.command()
@@ -517,6 +522,180 @@ def evaluate_answer_quality(
     )
     typer.echo("\n" + report)
     output.write_text(report, encoding="utf-8")
+
+
+@app.command()
+def history(
+    repo: RepoArgument,
+    name: NameOption,
+    rev: RevOption = "HEAD",
+    use_github: Annotated[
+        bool, typer.Option("--github/--no-github", help="Also read issues and pull requests.")
+    ] = True,
+    full: Annotated[
+        bool, typer.Option("--full", help="Read every commit again instead of only the new ones.")
+    ] = False,
+) -> None:
+    """Read a repository's commits, pull requests and issues up to a commit."""
+    from qdrant_client import QdrantClient
+
+    from codesearch import store
+    from codesearch.config import get_settings
+    from codesearch.history import update_history
+    from codesearch.models import LocalEmbedder
+
+    settings = get_settings()
+    typer.echo(f"loading {settings.embedding_model}")
+    token = settings.github_token
+    try:
+        report = update_history(
+            repo,
+            rev,
+            name,
+            embedder=LocalEmbedder(settings.embedding_model),
+            engine=store.get_engine(),
+            qdrant=QdrantClient(url=settings.qdrant_url),
+            collection=settings.qdrant_history_collection,
+            use_github=use_github,
+            token=token.get_secret_value() if token else None,
+            full=full,
+            echo=typer.echo,
+        )
+    except GitError as error:
+        _fail(str(error))
+    typer.echo(
+        f"history at {report.head_sha[:12]}: {report.commits} commits ({report.added} new), "
+        f"{report.issues} issues and pull requests ({report.fetched} fetched), "
+        f"{report.written} commits indexed ({report.embedded} embedded), "
+        f"in {report.seconds:.1f}s"
+    )
+    typer.echo(f"GitHub: {report.github}")
+
+
+@app.command()
+def changes(
+    query: Annotated[
+        str, typer.Argument(help="A question about a change, or the name of a definition or file.")
+    ],
+    name: NameOption,
+    mode: Annotated[
+        str, typer.Option(help="symbol, keyword, semantic, hybrid or rerank.")
+    ] = "rerank",
+    limit: Annotated[int, typer.Option(min=1, max=50)] = 10,
+) -> None:
+    """Find the commits and pull requests that made a change.
+
+    A question in plain words is searched for; a bare name such as
+    `Client.send` lists the commits that changed that definition, newest first.
+    """
+    from codesearch import store
+
+    searcher = _open_history_searcher(name, with_reranker=mode == "rerank")
+    modes = {
+        "symbol": searcher.symbol,
+        "keyword": searcher.keyword,
+        "semantic": searcher.semantic,
+        "hybrid": searcher.hybrid,
+        "rerank": lambda text, limit: searcher.hybrid(text, limit, rerank=True),
+    }
+    if mode not in modes:
+        _fail(f"unknown mode {mode!r}; choose one of {', '.join(modes)}")
+    hits = modes[mode](query, limit)
+    if not hits:
+        typer.echo("no commit found")
+    with store.get_engine().connect() as connection:
+        shas = [hit.sha for hit in hits]
+        rows = store.fetch_commits(connection, name, shas)
+        changed = store.load_commit_changes(connection, name, shas)
+    for hit in hits:
+        row = rows[hit.sha]
+        typer.echo(
+            f"{hit.score:8.3f}  {hit.sha[:10]}  {row['authored_at']:%Y-%m-%d}  {row['subject']}"
+        )
+        if row["pr_url"]:
+            typer.echo(f"{'':10}{row['pr_url']}")
+        for path, names in list(changed.get(hit.sha, {}).items())[:_SHOWN_FILES]:
+            shown = ", ".join(names[:_SHOWN_NAMES])
+            more = f" (+{len(names) - _SHOWN_NAMES} more)" if len(names) > _SHOWN_NAMES else ""
+            typer.echo(f"{'':10}{path}{': ' + shown + more if names else ''}")
+        hidden = len(changed.get(hit.sha, {})) - _SHOWN_FILES
+        if hidden > 0:
+            typer.echo(f"{'':10}and {hidden} more files")
+
+
+@app.command("eval-history")
+def evaluate_history_benchmark(
+    benchmark: Annotated[
+        Path, typer.Argument(help="TOML file of questions and the pull requests that answer them.")
+    ],
+    name: NameOption,
+    rerank: Annotated[
+        bool, typer.Option(help="Also measure hybrid search with the reranker.")
+    ] = True,
+    output: Annotated[Path | None, typer.Option(help="Write the report to this file.")] = None,
+) -> None:
+    """Measure history search: does a question about a change find the commit that made it?"""
+    from codesearch import store
+    from codesearch.evaluation import (
+        HistorySearch,
+        evaluate_history,
+        load_questions,
+        render_ranks,
+        render_report,
+        resolve_commit_targets,
+    )
+
+    questions = load_questions(benchmark)
+    searcher = _open_history_searcher(name, with_reranker=rerank)
+    with store.get_engine().connect() as connection:
+        state = store.history_state(connection, name)
+        assert state is not None
+        try:
+            targets = {q.id: resolve_commit_targets(connection, name, q) for q in questions}
+        except ValueError as error:
+            _fail(f"the benchmark does not match the stored history: {error}")
+
+    modes: dict[str, HistorySearch] = {
+        "keyword": searcher.keyword,
+        "semantic": searcher.semantic,
+        "hybrid": searcher.hybrid,
+    }
+    if rerank:
+        modes["hybrid + rerank"] = lambda text: searcher.hybrid(text, rerank=True)
+    results = evaluate_history(questions, targets, modes, echo=typer.echo)
+    report = render_report(f"History of {name} up to {state.head_sha[:12]}", questions, results)
+    typer.echo("\n" + report)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        output.with_suffix(".jsonl").write_text(render_ranks(questions, results), encoding="utf-8")
+
+
+def _open_history_searcher(repo_name: str, with_reranker: bool) -> HistorySearcher:
+    from qdrant_client import QdrantClient
+
+    from codesearch import store
+    from codesearch.config import get_settings
+    from codesearch.models import LocalEmbedder, LocalReranker
+    from codesearch.search import HistorySearcher
+
+    settings = get_settings()
+    engine = store.get_engine()
+    with engine.connect() as connection:
+        state = store.history_state(connection, repo_name)
+    if state is None:
+        _fail(
+            f"no history is stored for {repo_name!r}; "
+            f"run `codesearch history <path> --repo {repo_name}`"
+        )
+    return HistorySearcher(
+        engine=engine,
+        qdrant=QdrantClient(url=settings.qdrant_url),
+        collection=settings.qdrant_history_collection,
+        repo=repo_name,
+        embedder=LocalEmbedder(state.embedding_model),
+        reranker=LocalReranker(settings.reranker_model) if with_reranker else None,
+    )
 
 
 def _open_searcher(repo_name: str, with_reranker: bool) -> Searcher:

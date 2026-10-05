@@ -1,0 +1,103 @@
+# History benchmark for encode/httpx up to tag 0.28.1.
+#
+# Each question asks which change did something. The expected answer is the
+# pull request the project's own CHANGELOG.md credits for it:
+#   "#2776"     any commit merged from that pull request
+#   "89599a9"   a commit, by the start of its hash
+#
+# A result is a hit only if it is one of those commits. Another commit about
+# the same area is a miss.
+#
+# Where the answers come from: the maintainers wrote the changelog, so the
+# pairing of a change with a pull request is theirs, not this project's. The
+# questions reword the changelog entries in other words. They were
+# written before history search was measured, and without reading the commit
+# messages they are supposed to find.
+#
+# Label audit, 2026-10-04, before the first measurement: every expected pull
+# request was looked up in the history and its commit compared with the
+# question. Two numbers in the changelog turned out not to be the pull request
+# that made the change (plain-01, plain-20); they are corrected below, each
+# with a note. No question was reworded after its commit had been read.
+#
+# Categories:
+#   named   the question mentions a name from the code or the API
+#   plain   plain words only
+
+question = [
+  { id = "named-01", category = "named", text = "Since when does raise_for_status() give back the response object instead of returning nothing?", expect = ["#2776"] },
+  { id = "named-02", category = "named", text = "Which change stopped iter_text() from producing empty strings?", expect = ["#2998"] },
+  { id = "named-03", category = "named", text = "Which change made it an error to set Response.encoding after .text has already been read?", expect = ["#2852"] },
+  { id = "named-04", category = "named", text = "Which fix made NO_PROXY entries written as full URLs with a scheme work?", expect = ["#2741"] },
+  { id = "named-05", category = "named", text = "Which fix made plain IP addresses listed in NO_PROXY be respected?", expect = ["#2659"] },
+  { id = "named-06", category = "named", text = "Which change added the socket_options argument to the transports?", expect = ["#2716"] },
+  { id = "named-07", category = "named", text = "Which change makes ASGITransport answer with a 500 response instead of raising when raise_app_exceptions is False?", expect = ["#2669"] },
+  { id = "named-08", category = "named", text = "Which change guarantees that SERVER_PROTOCOL is present in the WSGI environ?", expect = ["#2708"] },
+  { id = "named-09", category = "named", text = "Which fix removed the query string from the ASGI raw_path?", expect = ["#2999"] },
+  { id = "named-10", category = "named", text = "Which change fixed the type annotation of the app parameter of ASGITransport?", expect = ["#3109"] },
+  { id = "named-11", category = "named", text = "Which change made InvalidURL errors say more about what is wrong with the URL?", expect = ["#3250", "#2675"] },
+  { id = "named-12", category = "named", text = "Which fix made Headers.update() cope with a header that appears more than once?", expect = ["#2038"] },
+  { id = "named-13", category = "named", text = "Which change renamed ResponseClosed to StreamClosed?", expect = ["#1584"] },
+  { id = "named-14", category = "named", text = "When did QueryParams become immutable?", expect = ["#1600"] },
+  { id = "named-15", category = "named", text = "Which change removed read() and aread() from SyncByteStream and AsyncByteStream?", expect = ["#2407"] },
+  { id = "named-16", category = "named", text = "Which change removed RawURL?", expect = ["#2241"] },
+  { id = "named-17", category = "named", text = "Which change made iter_lines() leave out the newline characters, like the standard library does?", expect = ["#2423"] },
+  { id = "named-18", category = "named", text = "Which change makes NetRCAuth() fall back to the default netrc file when no file is given?", expect = ["#2667"] },
+  { id = "named-19", category = "named", text = "Which change made iter_bytes stop yielding zero-length chunks?", expect = ["#2068"] },
+  { id = "named-20", category = "named", text = "Which fix repaired URL.copy_with for unusually formed URLs?", expect = ["#2185"] },
+  { id = "named-21", category = "named", text = "Which change removed the HTTPX_LOG_LEVEL environment variable and the TRACE log level?", expect = ["#2547"] },
+  { id = "named-22", category = "named", text = "Which change turned the type of Extensions into a MutableMapping?", expect = ["#2803"] },
+  { id = "named-23", category = "named", text = "Which fix made proxy transports honour the http1 setting?", expect = ["#3023"] },
+  { id = "named-24", category = "named", text = "Which change cleaned up the signature of Request() to line up with client.request()?", expect = ["#3378"] },
+  { id = "named-25", category = "named", text = "Which fix made params={} replace the existing query string rather than merge into it?", expect = ["#3364"] },
+  { id = "named-26", category = "named", text = "Which change annotated response.url as URL rather than Optional[URL]?", expect = ["#1940"] },
+  { id = "named-27", category = "named", text = "Which fix resolved the type error when reading .request on an HTTPError?", expect = ["#2158"] },
+  { id = "named-28", category = "named", text = "Which change added type hints to __init__ methods that were missing them?", expect = ["#2938"] },
+
+  # The changelog credits #3363 here. That is the issue; the pull request that fixed it is #3367.
+  { id = "plain-01", category = "plain", text = "Which change made JSON request bodies be sent without extra whitespace?", expect = ["#3367"] },
+  { id = "plain-02", category = "plain", text = "Which change revised which characters are percent-escaped in URLs to follow the WHATWG spec?", expect = ["#3371", "#3373"] },
+  { id = "plain-03", category = "plain", text = "Which change avoids importing certifi and httpcore until they are needed?", expect = ["#3377"] },
+  { id = "plain-04", category = "plain", text = "When did socks5h become an accepted proxy scheme?", expect = ["#3178"] },
+  { id = "plain-05", category = "plain", text = "Which change added decoding of zstd-compressed responses?", expect = ["#3139"] },
+  { id = "plain-06", category = "plain", text = "Which fix repaired digest authentication in RFC 2069 mode?", expect = ["#3045"] },
+  { id = "plain-07", category = "plain", text = "When was the proxies argument deprecated in favour of a single proxy argument?", expect = ["#2879"] },
+  { id = "plain-08", category = "plain", text = "Which fix stopped URL paths from being percent-escaped twice?", expect = ["#2990"] },
+  { id = "plain-09", category = "plain", text = "Which change allows an unescaped @ inside the username or password of a URL?", expect = ["#2986"] },
+  { id = "plain-10", category = "plain", text = "When was support for Python 3.12 added?", expect = ["#2854"] },
+  { id = "plain-11", category = "plain", text = "Which change made the library work with httpcore 1.0?", expect = ["#2885"] },
+  { id = "plain-12", category = "plain", text = "When was Python 3.7 support dropped?", expect = ["#2813"] },
+  { id = "plain-13", category = "plain", text = "Which change added support for proxies that are themselves reached over HTTPS?", expect = ["#2845"] },
+  { id = "plain-14", category = "plain", text = "Which change made forward slashes in query parameters always be encoded as %2F?", expect = ["#2723"] },
+  { id = "plain-15", category = "plain", text = "Which change replaced httpstatuses.com with Mozilla's documentation in HTTP error messages?", expect = ["#2768"] },
+  { id = "plain-16", category = "plain", text = "Which change made the check that upload files are opened in binary mode more robust?", expect = ["#2630"] },
+  { id = "plain-17", category = "plain", text = "Which change made async requests log the request line at INFO level, as sync requests do?", expect = ["#2656"] },
+  { id = "plain-18", category = "plain", text = "Which fix corrected which gen-delims characters must be escaped in the path, query and fragment of a URL?", expect = ["#2701"] },
+  { id = "plain-19", category = "plain", text = "Which change switched query strings to %20 for spaces instead of a plus sign?", expect = ["#2543"] },
+  # The changelog credits #2525, which is an unrelated test cleanup; the change is in #2535.
+  { id = "plain-20", category = "plain", text = "When did netrc credentials stop being picked up automatically?", expect = ["#2535"] },
+  { id = "plain-21", category = "plain", text = "Which change removed the rfc3986 dependency?", expect = ["#2252"] },
+  { id = "plain-22", category = "plain", text = "Which change added nonce counting to digest authentication?", expect = ["#2463"] },
+  { id = "plain-23", category = "plain", text = "Which change made multipart uploads use chunked transfer encoding when the size of a file is unknown?", expect = ["#2382"] },
+  { id = "plain-24", category = "plain", text = "Which change raises a TypeError when a dict is passed as request content?", expect = ["#2495"] },
+  { id = "plain-25", category = "plain", text = "When was support for Python 3.11 added?", expect = ["#2420"] },
+  { id = "plain-26", category = "plain", text = "Which change lets the caller choose the multipart boundary through the Content-Type header?", expect = ["#2278"] },
+  { id = "plain-27", category = "plain", text = "Which change allows a tuple, not only a list, for a multipart form value?", expect = ["#2355"] },
+  { id = "plain-28", category = "plain", text = "Which fix stopped query parameters with empty values from being dropped?", expect = ["#2354"] },
+  { id = "plain-29", category = "plain", text = "When was Python 3.6 support dropped?", expect = ["#2097"] },
+  { id = "plain-30", category = "plain", text = "Which change made utf-8 the default text encoding instead of guessing with charset-normalizer?", expect = ["#2165"] },
+  { id = "plain-31", category = "plain", text = "Which fix made digest authentication compare the algorithm name without regard to case?", expect = ["#2204"] },
+  { id = "plain-32", category = "plain", text = "Which fix makes multipart uploads rewind a file to its start before sending it?", expect = ["#2065"] },
+  { id = "plain-33", category = "plain", text = "Which change keeps the Authorization header on a redirect that only upgrades http to https on the same host?", expect = ["#2074"] },
+  { id = "plain-34", category = "plain", text = "Which change stopped the command line client from printing binary response bodies?", expect = ["#2076"] },
+  { id = "plain-35", category = "plain", text = "Which fix closes the response when a task is cancelled while its stream is being read?", expect = ["#2156"] },
+  { id = "plain-36", category = "plain", text = "Which change first added support for SOCKS5 proxies?", expect = ["#2034"] },
+  { id = "plain-37", category = "plain", text = "Which change allows custom headers on individual fields of a multipart form?", expect = ["#1936"] },
+  { id = "plain-38", category = "plain", text = "Which change stopped clients from closing themselves and warning when they are garbage collected unclosed?", expect = ["#2026"] },
+  { id = "plain-39", category = "plain", text = "Which change added HTTP/2 support for connections tunnelled through a proxy?", expect = ["#2009"] },
+  { id = "plain-40", category = "plain", text = "Which change made large file uploads faster?", expect = ["#1948"] },
+  { id = "plain-41", category = "plain", text = "Which change made requests and responses serializable with pickle?", expect = ["#1579"] },
+  { id = "plain-42", category = "plain", text = "Which change stopped using chardet to guess character sets?", expect = ["#1269"] },
+  { id = "plain-43", category = "plain", text = "Which fix repaired streaming uploads through byte stream objects after a regression?", expect = ["#2016"] },
+  { id = "plain-44", category = "plain", text = "Which fix corrected the escaping of console markup in the command line client?", expect = ["#1866"] },
+]

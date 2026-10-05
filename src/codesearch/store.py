@@ -1,9 +1,10 @@
-"""PostgreSQL access: the source of truth for snapshots, files, symbols and chunks."""
+"""PostgreSQL access: the source of truth for the index and for the history of a repository."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from typing import Any
 
@@ -291,3 +292,252 @@ def chunks_at(
             seen.add(row.chunk_id)
             found.append(row._asdict())
     return found
+
+
+# --- History: commits, what they changed, pull requests and issues ---------------------
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryState:
+    head_sha: str
+    """The commit the history was last read up to."""
+    embedding_model: str
+
+
+def history_state(connection: Connection, repo: str) -> HistoryState | None:
+    row = connection.execute(
+        text("SELECT head_sha, embedding_model FROM histories WHERE repo = :repo"),
+        {"repo": repo},
+    ).first()
+    return HistoryState(*row) if row else None
+
+
+def save_history_head(connection: Connection, repo: str, head_sha: str, model: str) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO histories (repo, head_sha, embedding_model) VALUES (:repo, :head, :model) "
+            "ON CONFLICT (repo) DO UPDATE SET head_sha = EXCLUDED.head_sha, "
+            "embedding_model = EXCLUDED.embedding_model"
+        ),
+        {"repo": repo, "head": head_sha, "model": model},
+    )
+
+
+def latest_issue_update(connection: Connection, repo: str) -> datetime | None:
+    """When the most recently updated stored issue was updated: where the next download starts."""
+    latest: datetime | None = connection.execute(
+        text("SELECT max(updated_at) FROM issues WHERE repo = :repo"), {"repo": repo}
+    ).scalar_one()
+    return latest
+
+
+def delete_commits(connection: Connection, repo: str) -> None:
+    """Forget the commits of a repository. Issues are kept: they cost API requests to get."""
+    connection.execute(text("DELETE FROM commits WHERE repo = :repo"), {"repo": repo})
+
+
+def delete_commit_shas(connection: Connection, repo: str, shas: Sequence[str]) -> None:
+    """Forget some commits, with what they changed and the issues they refer to."""
+    if shas:
+        connection.execute(
+            text("DELETE FROM commits WHERE repo = :repo AND sha = ANY(:shas)"),
+            {"repo": repo, "shas": list(shas)},
+        )
+
+
+def next_commit_position(connection: Connection, repo: str) -> int:
+    """The position for the next commit: after every commit stored so far."""
+    return int(
+        connection.execute(
+            text("SELECT coalesce(max(position), -1) + 1 FROM commits WHERE repo = :repo"),
+            {"repo": repo},
+        ).scalar_one()
+    )
+
+
+def clear_search_texts(connection: Connection, repo: str) -> None:
+    """Mark every commit as absent from the search index, so that all are written again."""
+    connection.execute(
+        text("UPDATE commits SET search_text = NULL WHERE repo = :repo"), {"repo": repo}
+    )
+
+
+def commit_shas(connection: Connection, repo: str) -> frozenset[str]:
+    result = connection.execute(text("SELECT sha FROM commits WHERE repo = :repo"), {"repo": repo})
+    return frozenset(row.sha for row in result)
+
+
+def add_commits(connection: Connection, commits: Sequence[Row], changes: Sequence[Row]) -> None:
+    if commits:
+        connection.execute(
+            text(
+                "INSERT INTO commits "
+                "(repo, sha, position, authored_at, author, subject, body, pr_number) VALUES "
+                "(:repo, :sha, :position, :authored_at, :author, :subject, :body, :pr_number)"
+            ),
+            list(commits),
+        )
+    if changes:
+        connection.execute(
+            text(
+                "INSERT INTO commit_changes (repo, sha, path, qualname) "
+                "VALUES (:repo, :sha, :path, :qualname)"
+            ),
+            list(changes),
+        )
+
+
+def count_issues(connection: Connection, repo: str) -> int:
+    return int(
+        connection.execute(
+            text("SELECT count(*) FROM issues WHERE repo = :repo"), {"repo": repo}
+        ).scalar_one()
+    )
+
+
+_ISSUE_COLUMNS = (
+    "number",
+    "is_pull_request",
+    "title",
+    "body",
+    "state",
+    "created_at",
+    "updated_at",
+    "closed_at",
+    "url",
+)
+
+
+def upsert_issues(connection: Connection, repo: str, issues: Sequence[Row]) -> None:
+    if not issues:
+        return
+    updates = ", ".join(f"{column} = EXCLUDED.{column}" for column in _ISSUE_COLUMNS[1:])
+    connection.execute(
+        text(
+            f"INSERT INTO issues (repo, {', '.join(_ISSUE_COLUMNS)}) "
+            f"VALUES (:repo, {', '.join(':' + column for column in _ISSUE_COLUMNS)}) "
+            f"ON CONFLICT (repo, number) DO UPDATE SET {updates}"
+        ),
+        [
+            {"repo": repo, **{column: issue[column] for column in _ISSUE_COLUMNS}}
+            for issue in issues
+        ],
+    )
+
+
+def issue_titles(connection: Connection, repo: str) -> dict[int, str]:
+    result = connection.execute(
+        text("SELECT number, title FROM issues WHERE repo = :repo"), {"repo": repo}
+    )
+    return {row.number: row.title for row in result}
+
+
+_COMMIT_COLUMNS = (
+    "c.sha, c.position, c.authored_at, c.author, c.subject, c.body, c.pr_number, c.search_text, "
+    "i.title AS pr_title, i.body AS pr_body, i.url AS pr_url "
+    "FROM commits c LEFT JOIN issues i ON i.repo = c.repo AND i.number = c.pr_number"
+)
+
+
+def load_commits(connection: Connection, repo: str) -> list[Row]:
+    """Every commit of a repository with its pull request, parents before children."""
+    result = connection.execute(
+        text(f"SELECT {_COMMIT_COLUMNS} WHERE c.repo = :repo ORDER BY c.position"), {"repo": repo}
+    )
+    return [row._asdict() for row in result]
+
+
+def fetch_commits(connection: Connection, repo: str, shas: Sequence[str]) -> dict[str, Row]:
+    if not shas:
+        return {}
+    result = connection.execute(
+        text(f"SELECT {_COMMIT_COLUMNS} WHERE c.repo = :repo AND c.sha = ANY(:shas)"),
+        {"repo": repo, "shas": list(shas)},
+    )
+    return {row.sha: row._asdict() for row in result}
+
+
+def load_commit_changes(
+    connection: Connection, repo: str, shas: Sequence[str] | None = None
+) -> dict[str, dict[str, list[str]]]:
+    """Per commit, the files it changed and the definitions it changed in each."""
+    condition = "" if shas is None else " AND sha = ANY(:shas)"
+    result = connection.execute(
+        text(
+            "SELECT sha, path, qualname FROM commit_changes "
+            f"WHERE repo = :repo{condition} ORDER BY path, qualname NULLS FIRST"
+        ),
+        {"repo": repo, "shas": list(shas or ())},
+    )
+    changes: dict[str, dict[str, list[str]]] = {}
+    for row in result:
+        names = changes.setdefault(row.sha, {}).setdefault(row.path, [])
+        if row.qualname is not None:
+            names.append(row.qualname)
+    return changes
+
+
+def save_search_texts(connection: Connection, repo: str, texts: Mapping[str, str]) -> None:
+    if texts:
+        connection.execute(
+            text("UPDATE commits SET search_text = :text WHERE repo = :repo AND sha = :sha"),
+            [{"repo": repo, "sha": sha, "text": value} for sha, value in texts.items()],
+        )
+
+
+def replace_commit_issues(connection: Connection, repo: str, links: Sequence[Row]) -> None:
+    connection.execute(text("DELETE FROM commit_issues WHERE repo = :repo"), {"repo": repo})
+    if links:
+        connection.execute(
+            text("INSERT INTO commit_issues (repo, sha, number) VALUES (:repo, :sha, :number)"),
+            [{"repo": repo, **link} for link in links],
+        )
+
+
+# A name in a query matches a definition if it is a whole run of the components
+# of its dotted name: all of it, its tail (`send` for `Client.send`) or its head
+# (`Client` for `Client.send`). LIKE is avoided because `_` is a LIKE wildcard.
+_NAME_MATCHES = "strpos('.' || x.qualname || '.', '.' || :name || '.') > 0"
+_PATH_MATCHES = "(x.path = :name OR right(x.path, length(:name) + 1) = '/' || :name)"
+
+
+def commits_changing(connection: Connection, repo: str, name: str, limit: int) -> list[str]:
+    """Commits that changed the definition or the file called ``name``, newest first."""
+    result = connection.execute(
+        text(
+            "SELECT c.sha FROM commits c WHERE c.repo = :repo AND EXISTS ("
+            "SELECT 1 FROM commit_changes x WHERE x.repo = c.repo AND x.sha = c.sha "
+            f"AND ({_NAME_MATCHES} OR {_PATH_MATCHES})) "
+            "ORDER BY c.position DESC LIMIT :limit"
+        ),
+        {"repo": repo, "name": name, "limit": limit},
+    )
+    return [row.sha for row in result]
+
+
+def changed_qualnames(connection: Connection, repo: str, name: str, limit: int = 200) -> list[str]:
+    """The definitions with recorded changes that ``name`` can refer to."""
+    result = connection.execute(
+        text(
+            "SELECT DISTINCT x.qualname FROM commit_changes x "
+            f"WHERE x.repo = :repo AND {_NAME_MATCHES} ORDER BY x.qualname LIMIT :limit"
+        ),
+        {"repo": repo, "name": name, "limit": limit},
+    )
+    return [row.qualname for row in result]
+
+
+def commits_of_pull_request(connection: Connection, repo: str, number: int) -> list[str]:
+    result = connection.execute(
+        text("SELECT sha FROM commits WHERE repo = :repo AND pr_number = :number"),
+        {"repo": repo, "number": number},
+    )
+    return [row.sha for row in result]
+
+
+def commits_with_prefix(connection: Connection, repo: str, prefix: str) -> list[str]:
+    result = connection.execute(
+        text("SELECT sha FROM commits WHERE repo = :repo AND left(sha, length(:prefix)) = :prefix"),
+        {"repo": repo, "prefix": prefix},
+    )
+    return [row.sha for row in result]

@@ -9,6 +9,7 @@ import pytest
 from codesearch.evaluation import Target, evaluate, first_hit_rank, is_hit, load_questions
 from codesearch.indexer import module_name, searchable_text
 from codesearch.lexical import document_vector, query_vector, tokenize
+from codesearch.models import batch_size_for
 from codesearch.search import Hit, classify, code_names, fuse
 
 
@@ -23,6 +24,19 @@ def test_identifiers_are_indexed_whole_and_by_their_parts() -> None:
     assert tokenize("get_user_by_id") == ["get_user_by_id", "get", "user", "by", "id"]
     assert tokenize("HTTPStatusError") == ["httpstatuserror", "http", "status", "error"]
     assert tokenize("_private x = 1") == ["private"]
+
+
+def test_version_numbers_are_tokens_only_when_asked_for() -> None:
+    text = "Drop support for Python 3.7 and httpcore 0.18.0, see RFC 2069, timeout=5.0."
+
+    assert "3.7" not in tokenize(text)
+    with_versions = tokenize(text, versions=True)
+    assert [token for token in with_versions if "." in token] == ["3.7", "0.18.0", "5.0"]
+    assert {"drop", "python", "httpcore", "rfc", "2069"} <= set(with_versions)
+    # A leading v is dropped; a branch name like 1.2.x and a file name are not versions.
+    odd = tokenize("release-1.2.x, v2.0, 10.0.0.1/8 and file.py", versions=True)
+    assert [token for token in odd if "." in token] == ["2.0", "10.0.0.1"]
+    assert set(query_vector("Python 3.7", versions=True)[0]) > set(query_vector("Python 3.7")[0])
 
 
 def test_a_query_shares_dimensions_with_documents_that_contain_its_words() -> None:
@@ -172,3 +186,14 @@ def test_answers_are_scored_by_what_they_cite() -> None:
     assert "| When no correct source was retrieved: declined to answer | 100.0% (1/1) |" in report
     assert "| Citations that matched no source | 1 |" in report
     assert "| Cost | $0.00 |" in report
+
+
+def test_batches_shrink_as_texts_get_longer_so_memory_stays_bounded() -> None:
+    assert batch_size_for(longest_characters=300, limit=8) == 8
+    assert batch_size_for(longest_characters=1150, limit=8) == 8  # 384 tokens: still a full batch
+    assert batch_size_for(longest_characters=1500, limit=8) == 4
+    assert batch_size_for(longest_characters=3000, limit=8) == 1
+    assert (
+        batch_size_for(longest_characters=10**6, limit=8) == 1
+    )  # texts are cut at the model's limit
+    assert batch_size_for(longest_characters=0, limit=8) == 8

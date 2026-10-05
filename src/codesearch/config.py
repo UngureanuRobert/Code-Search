@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
 
     qdrant_collection: str = "chunks"
+    # Commits are kept apart from code: a keyword's rarity is counted per
+    # collection, and commit messages must not change how code is ranked.
+    qdrant_history_collection: str = "history"
     embedding_model: str = "Alibaba-NLP/gte-modernbert-base"
     reranker_model: str = "Alibaba-NLP/gte-reranker-modernbert-base"
 
@@ -36,6 +39,9 @@ class Settings(BaseSettings):
     repos_dir: Path = Path("repos")
     # Shared secret for GitHub webhooks. Unset means webhooks are refused.
     github_webhook_secret: SecretStr | None = None
+    # Optional. Public issues and pull requests are readable without a token,
+    # at 60 requests an hour; a token raises that to 5,000.
+    github_token: SecretStr | None = None
 
     answer_model: str = "claude-opus-5-5"
     # Read under its usual name, without the prefix: it is the variable the

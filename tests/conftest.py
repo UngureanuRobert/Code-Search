@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import hashlib
+import os
+import socket
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from sqlalchemy import make_url
+
+from codesearch.config import get_settings
 
 
 class RepoBuilder:
@@ -31,6 +38,10 @@ class RepoBuilder:
         self._git("commit", "--quiet", "--allow-empty", "--message", message)
         return self._git("rev-parse", "HEAD").strip()
 
+    def git(self, *args: str) -> str:
+        """Run any other git command in the repository: branches, merges, resets."""
+        return self._git(*args)
+
     def _git(self, *args: str) -> str:
         result = subprocess.run(
             ["git", "-C", str(self.root), *args], capture_output=True, text=True, check=True
@@ -41,3 +52,31 @@ class RepoBuilder:
 @pytest.fixture
 def repo(tmp_path: Path) -> RepoBuilder:
     return RepoBuilder(tmp_path)
+
+
+class CountingEmbedder:
+    """Deterministic vectors, and a record of every text it was asked to embed."""
+
+    dimension = 8
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.embedded: list[str] = []
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        self.embedded.extend(texts)
+        return [[byte / 255 for byte in hashlib.sha256(t.encode()).digest()[:8]] for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
+def require_services() -> None:
+    """Skip a test that needs PostgreSQL and Qdrant when they are not running."""
+    url = make_url(get_settings().database_url)
+    try:
+        socket.create_connection((url.host or "127.0.0.1", url.port or 5432), timeout=2).close()
+    except OSError:
+        if os.environ.get("CODESEARCH_REQUIRE_SERVICES"):
+            raise
+        pytest.skip("the services are not running; start them with `docker compose up -d`")

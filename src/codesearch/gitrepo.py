@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -23,6 +24,13 @@ from typing import Self
 
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")  # SHA-1, or SHA-256 repositories
 _REGULAR_FILE_MODES = frozenset({"100644", "100755"})
+
+# `git log` placeholders: hash, author name, author date (ISO 8601), subject, body.
+# Fields and records are separated by control characters that do not occur in
+# commit messages or in the patches of text files.
+_LOG_FORMAT = "%x1e" + "%x1f".join(("%H", "%an", "%aI", "%s", "%b")) + "%x1f"
+_RECORD_SEPARATOR = b""
+_FIELD_SEPARATOR = ""
 
 
 class GitError(RuntimeError):
@@ -37,6 +45,19 @@ class TreeEntry:
     """Relative to the repository root, with ``/`` separators on every platform."""
     blob_sha: str
     size: int
+
+
+@dataclass(frozen=True, slots=True)
+class LogEntry:
+    """A commit as `git log` describes it, with the patch it applies to its parent."""
+
+    sha: str
+    author: str
+    date: str
+    """When it was written, in ISO 8601 with its UTC offset."""
+    subject: str
+    body: str
+    patch: str
 
 
 class GitRepo:
@@ -86,6 +107,94 @@ class GitRepo:
     def blobs(self) -> BlobReader:
         """Open a reader for file contents. Use it as a context manager."""
         return BlobReader(self.path)
+
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        """Whether ``descendant`` has ``ancestor`` in its history (a commit is its own ancestor)."""
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.path),
+                "merge-base",
+                "--is-ancestor",
+                self.resolve(ancestor),
+                self.resolve(descendant),
+            ],
+            capture_output=True,
+            check=False,
+            env=_environment(),
+        )
+        if result.returncode not in (0, 1):
+            detail = result.stderr.decode("utf-8", errors="replace").strip()
+            raise GitError(f"git merge-base failed in {self.path}: {detail}")
+        return result.returncode == 0
+
+    def reachable(self, rev: str) -> frozenset[str]:
+        """The hash of every commit in the history of ``rev``, itself included."""
+        return frozenset(self._git("rev-list", self.resolve(rev), "--").decode("ascii").split())
+
+    def remote_url(self, remote: str = "origin") -> str | None:
+        """Where the repository was cloned from, or None if it has no such remote."""
+        try:
+            output = self._git("remote", "get-url", remote)
+        except GitError:
+            return None
+        return output.decode("utf-8", errors="replace").strip()
+
+    def log_patches(self, rev: str, since: str | None = None) -> Iterator[LogEntry]:
+        """Every commit reachable from ``rev``, parents before children, with its patch.
+
+        With ``since``, commits reachable from that commit are left out, so
+        only what is new is produced. Patches come without context lines and
+        with full blob ids: they say exactly which lines of which content changed.
+
+        A merge commit has no patch. What it brings in is already attributed
+        to the commits it merges.
+        """
+        revisions = [self.resolve(rev)]
+        if since is not None:
+            revisions.append("^" + self.resolve(since))
+        process = subprocess.Popen(
+            [
+                "git",
+                "-c",
+                "core.quotepath=false",
+                "-C",
+                str(self.path),
+                "log",
+                "--topo-order",
+                "--reverse",
+                "--patch",
+                "--unified=0",
+                "--find-renames",
+                "--full-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"--format={_LOG_FORMAT}",
+                *revisions,
+                "--",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_environment(),
+        )
+        assert process.stdout is not None
+        pending = b""
+        try:
+            # Read as a stream: the patches of a long history do not fit comfortably in memory.
+            while block := process.stdout.read(1 << 20):
+                *complete, pending = (pending + block).split(_RECORD_SEPARATOR)
+                for record in complete:
+                    if record:
+                        yield _log_entry(record)
+            if pending:
+                yield _log_entry(pending)
+        finally:
+            process.stdout.close()
+            status = process.wait()
+        if status != 0:
+            raise GitError(f"git log failed in {self.path}")
 
     def _git(self, *args: str) -> bytes:
         result = subprocess.run(
@@ -157,6 +266,14 @@ class BlobReader:
         traceback: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def _log_entry(record: bytes) -> LogEntry:
+    fields = record.decode("utf-8", errors="replace").split(_FIELD_SEPARATOR, 5)
+    if len(fields) != 6:
+        raise GitError("unexpected output from git log")
+    sha, author, date, subject, body, patch = fields
+    return LogEntry(sha.strip(), author, date.strip(), subject.strip(), body.strip(), patch)
 
 
 def _environment() -> dict[str, str]:

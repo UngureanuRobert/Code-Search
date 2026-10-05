@@ -1,4 +1,7 @@
-"""Search over an indexed snapshot: three single modes and their combination."""
+"""Search over an indexed snapshot, and over the history of a repository.
+
+Both work the same way: single modes, and their combination by rank fusion.
+"""
 
 from __future__ import annotations
 
@@ -76,14 +79,21 @@ def fuse(result_lists: Sequence[Sequence[Hit]], k: int = _RRF_K) -> list[Hit]:
     used, because a BM25 score, a cosine similarity and a name-match score
     are not on comparable scales.
     """
-    scores: dict[str, float] = {}
     first_seen: dict[str, Hit] = {}
     for hits in result_lists:
-        for rank, hit in enumerate(hits, start=1):
-            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (k + rank)
+        for hit in hits:
             first_seen.setdefault(hit.chunk_id, hit)
-    ordered = sorted(scores, key=lambda chunk_id: scores[chunk_id], reverse=True)
-    return [replace(first_seen[chunk_id], score=scores[chunk_id]) for chunk_id in ordered]
+    ranked = fuse_ranks([[hit.chunk_id for hit in hits] for hits in result_lists], k)
+    return [replace(first_seen[chunk_id], score=score) for chunk_id, score in ranked]
+
+
+def fuse_ranks(ranked_ids: Sequence[Sequence[str]], k: int = _RRF_K) -> list[tuple[str, float]]:
+    """Reciprocal rank fusion over lists of ids; returns (id, score), best first."""
+    scores: dict[str, float] = {}
+    for ids in ranked_ids:
+        for rank, key in enumerate(ids, start=1):
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
+    return sorted(scores.items(), key=lambda item: item[1], reverse=True)
 
 
 class Searcher:
@@ -188,6 +198,118 @@ class Searcher:
             _hit({"chunk_id": str(point.id), **(point.payload or {})}, point.score)
             for point in response.points
         ]
+
+
+@dataclass(frozen=True, slots=True)
+class CommitHit:
+    sha: str
+    score: float
+
+
+class HistorySearcher:
+    """Search over the commits of a repository: which change did this?"""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        qdrant: QdrantClient,
+        collection: str,
+        repo: str,
+        embedder: Embedder,
+        reranker: Reranker | None = None,
+    ) -> None:
+        self._engine = engine
+        self._qdrant = qdrant
+        self._collection = collection
+        self._repo = repo
+        self._embedder = embedder
+        self._reranker = reranker
+
+    def symbol(self, query: str, limit: int = 10) -> list[CommitHit]:
+        """Commits that changed a definition or a file named in the query, newest first."""
+        names = [single] if (single := _single_name(query)) else code_names(query)
+        with self._engine.connect() as connection:
+            found = [store.commits_changing(connection, self._repo, name, limit) for name in names]
+        # With several names, a commit that changed more of them comes first.
+        return [CommitHit(sha, score) for sha, score in fuse_ranks(found)][:limit]
+
+    def keyword(self, query: str, limit: int = 10) -> list[CommitHit]:
+        """BM25 over commit messages, pull request text and the names of what changed."""
+        indices, values = query_vector(query, versions=True)
+        if not indices:
+            return []
+        return self._query(models.SparseVector(indices=indices, values=values), SPARSE, limit)
+
+    def semantic(self, query: str, limit: int = 10) -> list[CommitHit]:
+        """Nearest commits by embedding."""
+        return self._query(self._embedder.embed_query(query), DENSE, limit)
+
+    def hybrid(self, query: str, limit: int = 10, rerank: bool = False) -> list[CommitHit]:
+        """Keyword and semantic search fused, optionally reordered by the reranker."""
+        if _single_name(query):
+            # Someone who types exactly a name wants that definition's own
+            # history, and the table of what each commit changed has it.
+            history = self.symbol(query, limit)
+            if history:
+                return history
+
+        vector = self._embedder.embed_query(query)
+        lists = [self.keyword(query, _POOL), self._query(vector, DENSE, _POOL)]
+        with self._engine.connect() as connection:
+            named = [
+                qualname
+                for name in code_names(query)
+                for qualname in store.changed_qualnames(connection, self._repo, name)
+            ]
+        if named:
+            # The question names code. Among the commits that changed that
+            # code, the ones closest in meaning get a third vote.
+            lists.append(self._query(vector, DENSE, _POOL, touched=named))
+        fused = [
+            CommitHit(sha, score)
+            for sha, score in fuse_ranks([[h.sha for h in hits] for hits in lists])
+        ]
+
+        if rerank and self._reranker is not None:
+            head = fused[:_RERANK_POOL]
+            with self._engine.connect() as connection:
+                rows = store.fetch_commits(connection, self._repo, [hit.sha for hit in head])
+            scores = self._reranker.score(
+                query, [str(rows[hit.sha]["search_text"]) for hit in head]
+            )
+            ranked = sorted(zip(head, scores, strict=True), key=lambda pair: pair[1], reverse=True)
+            fused = [replace(hit, score=score) for hit, score in ranked] + fused[_RERANK_POOL:]
+        return fused[:limit]
+
+    def _query(
+        self, vector: Any, using: str, limit: int, touched: Sequence[str] | None = None
+    ) -> list[CommitHit]:
+        conditions: list[Any] = [
+            models.FieldCondition(key="repo", match=models.MatchValue(value=self._repo))
+        ]
+        if touched is not None:
+            conditions.append(
+                models.FieldCondition(key="touched", match=models.MatchAny(any=list(touched)))
+            )
+        response = self._qdrant.query_points(
+            collection_name=self._collection,
+            query=vector,
+            using=using,
+            query_filter=models.Filter(must=conditions),
+            limit=limit,
+            with_payload=["sha"],
+        )
+        return [
+            CommitHit(str((point.payload or {})["sha"]), point.score) for point in response.points
+        ]
+
+
+def _single_name(query: str) -> str | None:
+    """The query itself, if it is one name or one file path with nothing around it."""
+    stripped = query.strip()
+    is_path = "/" in stripped and not any(character.isspace() for character in stripped)
+    return stripped if stripped and (is_path or classify(stripped) == "name") else None
 
 
 def _hit(row: store.Row, score: float) -> Hit:

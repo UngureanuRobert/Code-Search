@@ -13,6 +13,8 @@ from collections import Counter
 from collections.abc import Iterable
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+")
+# 3.7, 0.28.1, v2.0 (without the v). Not 1.2.x, and not the digits inside a name.
+_VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)+)(?![\w.]*\w)")
 # HTTPStatusError -> HTTP, Status, Error; parse2xx -> parse, 2, xx
 _PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
@@ -22,9 +24,16 @@ _K1 = 1.2
 _B = 0.75
 
 
-def tokenize(text: str) -> list[str]:
-    """Lowercase tokens: every identifier whole, plus its camelCase and snake_case parts."""
-    tokens: list[str] = []
+def tokenize(text: str, versions: bool = False) -> list[str]:
+    """Lowercase tokens: every identifier whole, plus its camelCase and snake_case parts.
+
+    With ``versions``, dotted numbers such as ``3.7`` or ``0.28.1`` are tokens
+    too. Otherwise they fall apart into single digits, which are dropped as
+    noise. Commit messages are full of them ("Drop support for Python 3.7"),
+    so history is searched with this on. Code is not: its index and the
+    measurements made on it predate the option.
+    """
+    tokens: list[str] = _VERSION.findall(text) if versions else []
     for word in _WORD.findall(text):
         whole = word.strip("_").lower()
         if len(whole) < 2:
@@ -67,6 +76,6 @@ def document_vector(
     return list(weights), list(weights.values())
 
 
-def query_vector(text: str) -> tuple[list[int], list[float]]:
-    indices = sorted({_index(token) for token in tokenize(text)})
+def query_vector(text: str, versions: bool = False) -> tuple[list[int], list[float]]:
+    indices = sorted({_index(token) for token in tokenize(text, versions)})
     return indices, [1.0] * len(indices)

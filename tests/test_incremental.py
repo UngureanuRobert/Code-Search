@@ -6,40 +6,20 @@ throwaway collection and repository names, and a stand-in embedder.
 
 from __future__ import annotations
 
-import hashlib
-import os
-import socket
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from qdrant_client import QdrantClient, models
-from sqlalchemy import make_url, text
+from sqlalchemy import text
 
 from codesearch import store
 from codesearch.config import get_settings
 from codesearch.indexer import DENSE, SPARSE, IndexReport, index_repository
-from conftest import RepoBuilder
+from conftest import CountingEmbedder, RepoBuilder, require_services
 
 pytestmark = pytest.mark.integration
-
-
-class CountingEmbedder:
-    """Deterministic vectors, and a record of every text it was asked to embed."""
-
-    dimension = 8
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.embedded: list[str] = []
-
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        self.embedded.extend(texts)
-        return [[byte / 255 for byte in hashlib.sha256(t.encode()).digest()[:8]] for t in texts]
-
-    def embed_query(self, text: str) -> list[float]:
-        return self.embed_documents([text])[0]
 
 
 class Sandbox:
@@ -125,13 +105,7 @@ class Sandbox:
 
 @pytest.fixture
 def sandbox() -> Iterator[Sandbox]:
-    url = make_url(get_settings().database_url)
-    try:
-        socket.create_connection((url.host or "127.0.0.1", url.port or 5432), timeout=2).close()
-    except OSError:
-        if os.environ.get("CODESEARCH_REQUIRE_SERVICES"):
-            raise
-        pytest.skip("the services are not running; start them with `docker compose up -d`")
+    require_services()
     box = Sandbox()
     try:
         yield box

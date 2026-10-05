@@ -96,7 +96,20 @@ def searchable_text(
     return "\n".join(header) + "\n" + text
 
 
-def ensure_collection(qdrant: QdrantClient, collection: str, dimension: int) -> None:
+_CHUNK_FIELDS = (
+    ("snapshot_id", models.PayloadSchemaType.INTEGER),
+    ("repo", models.PayloadSchemaType.KEYWORD),
+    ("path", models.PayloadSchemaType.KEYWORD),
+)
+
+
+def ensure_collection(
+    qdrant: QdrantClient,
+    collection: str,
+    dimension: int,
+    filter_fields: Sequence[tuple[str, models.PayloadSchemaType]] = _CHUNK_FIELDS,
+) -> None:
+    """Create the collection if it is missing, with an index on each field searches filter by."""
     if qdrant.collection_exists(collection):
         vectors = qdrant.get_collection(collection).config.params.vectors
         existing = vectors[DENSE].size if isinstance(vectors, dict) else None
@@ -113,11 +126,7 @@ def ensure_collection(qdrant: QdrantClient, collection: str, dimension: int) -> 
             },
             sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
         )
-    for name, schema in (
-        ("snapshot_id", models.PayloadSchemaType.INTEGER),
-        ("repo", models.PayloadSchemaType.KEYWORD),
-        ("path", models.PayloadSchemaType.KEYWORD),
-    ):
+    for name, schema in filter_fields:
         qdrant.create_payload_index(collection, field_name=name, field_schema=schema)
 
 

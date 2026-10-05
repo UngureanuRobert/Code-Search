@@ -14,6 +14,26 @@ from typing import Protocol
 _MAX_TOKENS = 1024
 
 
+# A rough figure for code and prose alike; only used to size batches.
+_CHARACTERS_PER_TOKEN = 3
+# Up to this length a batch is as large as asked for; beyond it, it shrinks.
+_FULL_BATCH_TOKENS = 384
+
+
+def batch_size_for(longest_characters: int, limit: int) -> int:
+    """How many texts to run through the model at once, given the longest of them.
+
+    Attention compares every token with every other, so the memory a batch
+    needs grows with the square of its longest text. Keeping the count times
+    that square constant means a batch of long texts costs no more than a
+    batch of short ones. Without this, eight 1,000-token texts need about
+    seven times the memory of eight 384-token ones, which is what a 16 GB
+    machine ran out of.
+    """
+    tokens = min(_MAX_TOKENS, longest_characters // _CHARACTERS_PER_TOKEN + 1)
+    return max(1, min(limit, limit * _FULL_BATCH_TOKENS**2 // tokens**2))
+
+
 class Embedder(Protocol):
     name: str
     dimension: int
@@ -44,9 +64,11 @@ class LocalEmbedder:
         self.dimension = len(self._model.encode(["dimension probe"])[0])
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts:
+            return []
         vectors = self._model.encode(
             list(texts),
-            batch_size=self._batch_size,
+            batch_size=batch_size_for(max(len(text) for text in texts), self._batch_size),
             normalize_embeddings=True,
             show_progress_bar=False,
         )
