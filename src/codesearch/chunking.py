@@ -281,12 +281,34 @@ class _TreeChunker:
             if (child.start_byte, child.end_byte) in self._definitions:
                 leading = self._take_leading_comments(pieces, child_first)
             for piece in self._split(child, child_first, child_last, owner, depth, leading):
-                if pieces and piece.start_line <= pieces[-1].end_line:
-                    pieces[-1].absorb(piece)
-                else:
-                    pieces.append(piece)
+                self._append(pieces, piece)
         pieces.extend(self._fill(cursor, last, owner))
         return pieces
+
+    def _append(self, pieces: list[_Piece], piece: _Piece) -> None:
+        """Add ``piece`` after the pieces before it, the last of which may share a line with it.
+
+        Two nodes can sit on one line, and a line cannot be cut in two, so
+        such pieces are joined. When joining them would break the budget, the
+        shared line stays with the earlier piece and the later one keeps the
+        lines after it. Without that, a row of pieces each sharing a line with
+        the next would chain into one chunk of any size.
+        """
+        if not pieces or piece.start_line > pieces[-1].end_line:
+            pieces.append(piece)
+            return
+        previous = pieces[-1]
+        joined_end = max(previous.end_line, piece.end_line)
+        fits = self._lines.weight(previous.start_line, joined_end) <= self._max
+        if fits or joined_end == previous.end_line:
+            previous.absorb(piece)
+            return
+        start = previous.end_line + 1
+        while start < piece.end_line and self._is_blank(start):
+            start += 1
+        # What is left is no longer the whole of a definition, only its tail.
+        piece.start_line, piece.whole = start, False
+        pieces.append(piece)
 
     def _is_blank(self, line: int) -> bool:
         return self._lines.weight(line, line) == 0

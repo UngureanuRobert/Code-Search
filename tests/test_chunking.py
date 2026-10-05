@@ -277,6 +277,13 @@ _FRAGMENTS = st.sampled_from(
 # Found by this test: the parser's error node starts on the blank first line,
 # and the chunk used to start there too.
 @example("\n:lambda: 0:", 10)
+# Also found by this test, on a later run with other random inputs: pieces that
+# each share a line with the next used to chain into one chunk over the budget.
+@example(
+    "def f(a, b):def f(a, b):def f(a, b):def f(a, b):def f(a, b):@decorator(()\n"
+    "def f(a, b):\ndef f(a, b):",
+    73,
+)
 def test_invariants_hold_for_arbitrary_input(code: str, max_weight: int) -> None:
     source = code.encode()
     result = analyze(source, "python", ChunkingConfig(max_weight=max_weight))
