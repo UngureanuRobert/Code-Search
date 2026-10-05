@@ -17,6 +17,7 @@ from codesearch import store
 from codesearch.indexer import DENSE, SPARSE, searchable_text
 from codesearch.lexical import query_vector
 from codesearch.models import Embedder, Reranker
+from codesearch.timing import Stages
 
 QueryKind = Literal["name", "mixed", "text"]
 
@@ -143,16 +144,31 @@ class Searcher:
         """Nearest chunks by embedding."""
         return self._query(self._embedder.embed_query(query), DENSE, limit)
 
-    def hybrid(self, query: str, limit: int = 10, rerank: bool = False) -> list[Hit]:
-        """All three modes fused, optionally reordered by the reranker."""
-        kind = classify(query)
-        symbol_hits = self.symbol(query, _POOL)
+    def hybrid(
+        self, query: str, limit: int = 10, rerank: bool = False, stages: Stages | None = None
+    ) -> list[Hit]:
+        """All three modes fused, optionally reordered by the reranker.
+
+        ``stages``, when given, receives how long each step took.
+        """
+        stages = stages or Stages()
+        with stages.measure("classify"):
+            kind = classify(query)
+        with stages.measure("symbol search"):
+            symbol_hits = self.symbol(query, _POOL)
         if kind != "name":
             # A lookalike match forgives a typo when the whole query is a name.
             # Inside a sentence it would let any word that resembles some
             # symbol vote in the fusion, so there only exact names count.
             symbol_hits = [hit for hit in symbol_hits if hit.score >= _EXACT]
-        fused = fuse([symbol_hits, self.keyword(query, _POOL), self.semantic(query, _POOL)])
+        with stages.measure("keyword search"):
+            keyword_hits = self.keyword(query, _POOL)
+        with stages.measure("embed question"):
+            vector = self._embedder.embed_query(query)
+        with stages.measure("vector search"):
+            semantic_hits = self._query(vector, DENSE, _POOL)
+        with stages.measure("fusion"):
+            fused = fuse([symbol_hits, keyword_hits, semantic_hits])
 
         if kind == "name":
             # Someone who types exactly a name wants its definition. No model
@@ -165,7 +181,8 @@ class Searcher:
             return (leading + [hit for hit in fused if hit.chunk_id not in pinned])[:limit]
 
         if rerank and self._reranker is not None:
-            fused = self._rerank(query, fused[:_RERANK_POOL]) + fused[_RERANK_POOL:]
+            with stages.measure("rerank"):
+                fused = self._rerank(query, fused[:_RERANK_POOL]) + fused[_RERANK_POOL:]
         return fused[:limit]
 
     def _rerank(self, query: str, hits: list[Hit]) -> list[Hit]:
@@ -245,18 +262,29 @@ class HistorySearcher:
         """Nearest commits by embedding."""
         return self._query(self._embedder.embed_query(query), DENSE, limit)
 
-    def hybrid(self, query: str, limit: int = 10, rerank: bool = False) -> list[CommitHit]:
-        """Keyword and semantic search fused, optionally reordered by the reranker."""
+    def hybrid(
+        self, query: str, limit: int = 10, rerank: bool = False, stages: Stages | None = None
+    ) -> list[CommitHit]:
+        """Keyword and semantic search fused, optionally reordered by the reranker.
+
+        ``stages``, when given, receives how long each step took.
+        """
+        stages = stages or Stages()
         if _single_name(query):
             # Someone who types exactly a name wants that definition's own
             # history, and the table of what each commit changed has it.
-            history = self.symbol(query, limit)
+            with stages.measure("symbol search"):
+                history = self.symbol(query, limit)
             if history:
                 return history
 
-        vector = self._embedder.embed_query(query)
-        lists = [self.keyword(query, _POOL), self._query(vector, DENSE, _POOL)]
-        with self._engine.connect() as connection:
+        with stages.measure("keyword search"):
+            lists = [self.keyword(query, _POOL)]
+        with stages.measure("embed question"):
+            vector = self._embedder.embed_query(query)
+        with stages.measure("vector search"):
+            lists.append(self._query(vector, DENSE, _POOL))
+        with stages.measure("symbol search"), self._engine.connect() as connection:
             named = [
                 qualname
                 for name in code_names(query)
@@ -265,21 +293,26 @@ class HistorySearcher:
         if named:
             # The question names code. Among the commits that changed that
             # code, the ones closest in meaning get a third vote.
-            lists.append(self._query(vector, DENSE, _POOL, touched=named))
-        fused = [
-            CommitHit(sha, score)
-            for sha, score in fuse_ranks([[h.sha for h in hits] for hits in lists])
-        ]
+            with stages.measure("vector search"):
+                lists.append(self._query(vector, DENSE, _POOL, touched=named))
+        with stages.measure("fusion"):
+            fused = [
+                CommitHit(sha, score)
+                for sha, score in fuse_ranks([[h.sha for h in hits] for hits in lists])
+            ]
 
         if rerank and self._reranker is not None:
-            head = fused[:_RERANK_POOL]
-            with self._engine.connect() as connection:
-                rows = store.fetch_commits(connection, self._repo, [hit.sha for hit in head])
-            scores = self._reranker.score(
-                query, [str(rows[hit.sha]["search_text"]) for hit in head]
-            )
-            ranked = sorted(zip(head, scores, strict=True), key=lambda pair: pair[1], reverse=True)
-            fused = [replace(hit, score=score) for hit, score in ranked] + fused[_RERANK_POOL:]
+            with stages.measure("rerank"):
+                head = fused[:_RERANK_POOL]
+                with self._engine.connect() as connection:
+                    rows = store.fetch_commits(connection, self._repo, [hit.sha for hit in head])
+                scores = self._reranker.score(
+                    query, [str(rows[hit.sha]["search_text"]) for hit in head]
+                )
+                ranked = sorted(
+                    zip(head, scores, strict=True), key=lambda pair: pair[1], reverse=True
+                )
+                fused = [replace(hit, score=score) for hit, score in ranked] + fused[_RERANK_POOL:]
         return fused[:limit]
 
     def _query(

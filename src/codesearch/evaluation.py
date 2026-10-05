@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import statistics
 import time
 import tomllib
 from collections import defaultdict
@@ -15,6 +16,7 @@ from sqlalchemy import Connection
 from codesearch import store
 from codesearch.answering import Answer, Source
 from codesearch.search import CommitHit, Hit
+from codesearch.timing import Stages
 
 Search = Callable[[str], list[Hit]]
 HistorySearch = Callable[[str], Sequence[CommitHit]]
@@ -213,6 +215,43 @@ def render_ranks(questions: Sequence[Question], results: Mapping[str, ModeResult
         )
         for question in questions
     ]
+    return "\n".join(lines) + "\n"
+
+
+def profile(
+    questions: Sequence[Question], search: Callable[[str, Stages], object]
+) -> dict[str, list[float]]:
+    """Run every question once and collect, per stage, how long it took each time."""
+    samples: dict[str, list[float]] = {}
+    for question in questions:
+        stages = Stages()
+        search(question.text, stages)
+        for name, milliseconds in stages.items():
+            samples.setdefault(name, []).append(milliseconds)
+    return samples
+
+
+def render_profile(title: str, questions: int, samples: Mapping[str, Sequence[float]]) -> str:
+    """Where the time goes, as a Markdown table: one row per stage.
+
+    A stage does not run for every question (a bare name is never reranked),
+    so each row says how many questions it ran for. The share is of all the
+    time spent, which is what matters for the average question.
+    """
+    everything = sum(sum(values) for values in samples.values())
+    lines = [f"# {title}", "", f"{questions} questions.", ""]
+    lines += [
+        "| Stage | Ran for | Mean ms | Median ms | Slowest ms | Share of the time |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for name, values in samples.items():
+        share = sum(values) / everything if everything else 0.0
+        lines.append(
+            f"| {name} | {len(values)} | {statistics.fmean(values):.1f} | "
+            f"{statistics.median(values):.1f} | {max(values):.1f} | {share:.1%} |"
+        )
+    mean = everything / questions if questions else 0.0
+    lines += ["", f"Mean time per question: {mean:,.0f} ms."]
     return "\n".join(lines) + "\n"
 
 

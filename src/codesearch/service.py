@@ -1,0 +1,388 @@
+"""What the application can do, behind one object.
+
+The HTTP API is a thin layer over this: it validates a request, calls one
+method here and shapes the result. Everything that needs a database, the
+models or the language model is in this module, so the API can be tested
+with a stand-in and this module against the real services.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
+
+import anthropic
+from qdrant_client import QdrantClient
+from sqlalchemy import Engine
+
+from codesearch import answering, store
+from codesearch.answering import Answer, Source, answer_question, number_sources
+from codesearch.config import Settings
+from codesearch.graph import Edge, dependents
+from codesearch.models import (
+    Embedder,
+    LazyEmbedder,
+    LazyReranker,
+    LocalEmbedder,
+    LocalReranker,
+    Reranker,
+)
+from codesearch.search import CommitHit, HistorySearcher, Hit, Searcher
+from codesearch.timing import Stages
+
+Mode = Literal["symbol", "keyword", "semantic", "hybrid", "rerank"]
+Answerer = Callable[[str, Sequence[Source]], Answer]
+
+_LOADING = "load models"
+
+
+class UnknownRepositoryError(LookupError):
+    """Nothing is indexed, or no history is stored, under that name."""
+
+
+class UnknownSymbolError(LookupError):
+    """The repository has no definition with that name."""
+
+
+class NotConfiguredError(RuntimeError):
+    """The feature needs a setting that is not there (the API key for answers)."""
+
+
+class AnswerError(RuntimeError):
+    """The language model could not be reached or refused the call."""
+
+
+@dataclass(frozen=True, slots=True)
+class Repository:
+    name: str
+    commit: str
+    files: int
+    chunks: int
+    commits: int
+    """Commits in the stored history; 0 if `codesearch history` was never run for it."""
+
+
+@dataclass(frozen=True, slots=True)
+class CodeResult:
+    path: str
+    start_line: int
+    end_line: int
+    kind: str
+    symbol: str | None
+    score: float
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class SourceView:
+    """A source the model was shown, and whether its answer cites it."""
+
+    number: int
+    cited: bool
+    result: CodeResult
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerResult:
+    text: str
+    answered: bool
+    sources: tuple[SourceView, ...]
+    rejected: tuple[int, ...]
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cost: float
+    """Dollars spent on this answer."""
+
+
+@dataclass(frozen=True, slots=True)
+class DependentView:
+    path: str
+    qualname: str
+    depth: int
+    confidence: str
+    via: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class ImpactResult:
+    definitions: tuple[tuple[str, str], ...]
+    """(path, qualified name) of everything the name refers to, members included."""
+    dependents: tuple[DependentView, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeResult:
+    sha: str
+    authored_at: datetime
+    author: str
+    subject: str
+    pr_number: int | None
+    pr_url: str | None
+    files: tuple[tuple[str, tuple[str, ...]], ...]
+    """Each file the commit changed, with the definitions it changed in it."""
+    score: float
+
+
+class Service:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        engine: Engine | None = None,
+        qdrant: QdrantClient | None = None,
+        load_embedder: Callable[[str], Embedder] = LocalEmbedder,
+        load_reranker: Callable[[str], Reranker] = LocalReranker,
+        answerer: Answerer | None = None,
+    ) -> None:
+        self._settings = settings
+        self._engine = engine or store.get_engine()
+        self._qdrant = qdrant or QdrantClient(url=settings.qdrant_url)
+        self._load_embedder = load_embedder
+        self._embedders: dict[str, LazyEmbedder] = {}
+        self._reranker = LazyReranker(settings.reranker_model, load_reranker)
+        self._answerer = answerer or _default_answerer(settings)
+        # The models use every core and a lot of memory: one request at a time.
+        self._lock = threading.Lock()
+
+    @property
+    def can_answer(self) -> bool:
+        """Whether questions can be answered by the language model (an API key is set)."""
+        return self._answerer is not None
+
+    @property
+    def answer_model(self) -> str:
+        return self._settings.answer_model
+
+    def repositories(self) -> list[Repository]:
+        with self._engine.connect() as connection:
+            return [Repository(**row) for row in store.list_repositories(connection)]
+
+    def search(
+        self, repo: str, query: str, mode: Mode = "rerank", limit: int = 10
+    ) -> tuple[list[CodeResult], Stages]:
+        """Search the code of an indexed repository."""
+        stages = Stages()
+        with self._lock:
+            hits = self._code_hits(repo, query, mode, limit, stages)
+            return self._with_text(hits, stages), stages
+
+    def ask(self, repo: str, question: str, sources: int = 8) -> tuple[AnswerResult, Stages]:
+        """Answer a question from the best search results, with checked citations."""
+        if self._answerer is None:
+            raise NotConfiguredError("answers need ANTHROPIC_API_KEY to be set")
+        stages = Stages()
+        with self._lock:
+            hits = self._code_hits(repo, question, "rerank", sources, stages)
+            results = self._with_text(hits, stages)
+        numbered = number_sources(hits, [result.text for result in results])
+        with stages.measure("answer"):
+            try:
+                answer = self._answerer(question, numbered)
+            except anthropic.AnthropicError as error:
+                raise AnswerError(answering.explain_failure(error)) from error
+        cited = {source.number for source in answer.citations}
+        views = tuple(
+            SourceView(source.number, source.number in cited, result)
+            for source, result in zip(numbered, results, strict=True)
+        )
+        result = AnswerResult(
+            text=answer.text,
+            answered=answer.answered,
+            sources=views,
+            rejected=answer.rejected,
+            model=answer.model,
+            input_tokens=answer.input_tokens,
+            output_tokens=answer.output_tokens,
+            cost=answering.cost(answer.input_tokens, answer.output_tokens),
+        )
+        return result, stages
+
+    def impact(self, repo: str, symbol: str, depth: int = 3) -> tuple[ImpactResult, Stages]:
+        """What uses a definition, directly or through other definitions."""
+        stages = Stages()
+        snapshot = self._snapshot(repo)
+        with stages.measure("load graph"), self._engine.connect() as connection:
+            targets = store.find_definitions(connection, snapshot.id, symbol)
+            rows = store.load_edges(connection, snapshot.id)
+        if not targets:
+            raise UnknownSymbolError(f"no definition named {symbol!r} in {repo!r}")
+        with stages.measure("follow references"):
+            edges = [
+                Edge(
+                    (row["source_path"], row["source_qualname"]),
+                    (row["target_path"], row["target_qualname"]),
+                    row["kind"],
+                    row["confidence"],
+                    row["line"],
+                )
+                for row in rows
+            ]
+            found = dependents(edges, targets, depth)
+        views = tuple(
+            DependentView(
+                item.node[0], item.node[1], item.depth, item.confidence, item.via[1], item.line
+            )
+            for item in found
+        )
+        return ImpactResult(tuple(targets), views), stages
+
+    def changes(
+        self, repo: str, query: str, mode: Mode = "rerank", limit: int = 10
+    ) -> tuple[list[ChangeResult], Stages]:
+        """Find the commits and pull requests behind a change."""
+        stages = Stages()
+        with self._engine.connect() as connection:
+            state = store.history_state(connection, repo)
+        if state is None:
+            raise UnknownRepositoryError(f"no history is stored for {repo!r}")
+        with self._lock:
+            searcher = HistorySearcher(
+                engine=self._engine,
+                qdrant=self._qdrant,
+                collection=self._settings.qdrant_history_collection,
+                repo=repo,
+                embedder=self._embedder(state.embedding_model, stages),
+                reranker=self._reranker_for(mode, stages),
+            )
+            hits: list[CommitHit]
+            if mode in ("hybrid", "rerank"):
+                hits = searcher.hybrid(query, limit, rerank=mode == "rerank", stages=stages)
+            else:
+                with stages.measure(f"{mode} search"):
+                    hits = getattr(searcher, mode)(query, limit)
+        with stages.measure("load text"), self._engine.connect() as connection:
+            shas = [hit.sha for hit in hits]
+            rows = store.fetch_commits(connection, repo, shas)
+            changed = store.load_commit_changes(connection, repo, shas)
+        results = [
+            ChangeResult(
+                sha=hit.sha,
+                authored_at=rows[hit.sha]["authored_at"],
+                author=rows[hit.sha]["author"],
+                subject=rows[hit.sha]["subject"],
+                pr_number=rows[hit.sha]["pr_number"],
+                pr_url=rows[hit.sha]["pr_url"],
+                files=tuple(
+                    (path, tuple(names)) for path, names in changed.get(hit.sha, {}).items()
+                ),
+                score=hit.score,
+            )
+            for hit in hits
+        ]
+        return results, stages
+
+    def _snapshot(self, repo: str) -> store.Snapshot:
+        with self._engine.connect() as connection:
+            snapshot = store.find_snapshot(connection, repo)
+        if snapshot is None:
+            raise UnknownRepositoryError(f"{repo!r} is not indexed")
+        return snapshot
+
+    def _code_hits(
+        self, repo: str, query: str, mode: Mode, limit: int, stages: Stages
+    ) -> list[Hit]:
+        snapshot = self._snapshot(repo)
+        searcher = Searcher(
+            engine=self._engine,
+            qdrant=self._qdrant,
+            collection=self._settings.qdrant_collection,
+            snapshot_id=snapshot.id,
+            embedder=self._embedder(snapshot.embedding_model, stages),
+            reranker=self._reranker_for(mode, stages),
+        )
+        if mode in ("hybrid", "rerank"):
+            return searcher.hybrid(query, limit, rerank=mode == "rerank", stages=stages)
+        with stages.measure(f"{mode} search"):
+            hits: list[Hit] = getattr(searcher, mode)(query, limit)
+        return hits
+
+    def _with_text(self, hits: Sequence[Hit], stages: Stages) -> list[CodeResult]:
+        with stages.measure("load text"), self._engine.connect() as connection:
+            rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
+        return [
+            CodeResult(
+                hit.path,
+                hit.start_line,
+                hit.end_line,
+                hit.kind,
+                hit.symbol,
+                hit.score,
+                str(rows[hit.chunk_id]["text"]),
+            )
+            for hit in hits
+        ]
+
+    def _embedder(self, name: str, stages: Stages) -> Embedder:
+        lazy = self._embedders.setdefault(name, LazyEmbedder(name, self._load_embedder))
+        return _TimedEmbedder(lazy, stages)
+
+    def _reranker_for(self, mode: Mode, stages: Stages) -> Reranker | None:
+        return _TimedReranker(self._reranker, stages) if mode == "rerank" else None
+
+
+class _TimedEmbedder:
+    """The embedder as one request sees it.
+
+    The model is loaded the first time a request needs it, and that time is
+    reported as a stage of its own. A search by name never gets here, so it
+    never waits for a model.
+    """
+
+    def __init__(self, lazy: LazyEmbedder, stages: Stages) -> None:
+        self._lazy = lazy
+        self._stages = stages
+
+    @property
+    def name(self) -> str:
+        return self._lazy.name
+
+    @property
+    def dimension(self) -> int:
+        return self._model().dimension
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self._model().embed_documents(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._model().embed_query(text)
+
+    def _model(self) -> Embedder:
+        if not self._lazy.loaded:
+            with self._stages.measure(_LOADING):
+                self._lazy.model()
+        return self._lazy.model()
+
+
+class _TimedReranker:
+    """The reranker as one request sees it; see `_TimedEmbedder`."""
+
+    def __init__(self, lazy: LazyReranker, stages: Stages) -> None:
+        self._lazy = lazy
+        self._stages = stages
+
+    @property
+    def name(self) -> str:
+        return self._lazy.name
+
+    def score(self, query: str, texts: Sequence[str]) -> list[float]:
+        if not self._lazy.loaded:
+            with self._stages.measure(_LOADING):
+                self._lazy.model()
+        return self._lazy.score(query, texts)
+
+
+def _default_answerer(settings: Settings) -> Answerer | None:
+    key = settings.anthropic_api_key
+    if key is None or not key.get_secret_value():
+        return None
+    client = anthropic.Anthropic(api_key=key.get_secret_value())
+
+    def answer(question: str, sources: Sequence[Source]) -> Answer:
+        return answer_question(question, sources, client=client, model=settings.answer_model)
+
+    return answer

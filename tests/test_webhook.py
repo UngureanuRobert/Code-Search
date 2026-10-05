@@ -117,3 +117,17 @@ def test_only_repositories_set_up_beforehand_are_accepted(
 def test_a_payload_that_is_not_a_push_is_a_bad_request(queued: list[tuple[str, str]]) -> None:
     assert post(queued, {"unexpected": True}).status_code == 400
     assert queued == []
+
+
+def test_an_empty_secret_is_no_secret(
+    queued: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An empty variable is what a container gets when a setting is passed on but
+    # never set. A signature made with the empty key is one anybody can compute.
+    monkeypatch.setenv("CODESEARCH_GITHUB_WEBHOOK_SECRET", "")
+    get_settings.cache_clear()
+
+    response = post(queued, push(), secret="")
+
+    assert response.status_code == 503
+    assert queued == []

@@ -278,7 +278,7 @@ def _answer(question: str, numbered: Sequence[Source]) -> str:
     """Ask the model and format its answer with the sources it cites."""
     import anthropic
 
-    from codesearch.answering import answer_question
+    from codesearch.answering import answer_question, explain_failure
     from codesearch.config import get_settings
 
     settings = get_settings()
@@ -287,16 +287,8 @@ def _answer(question: str, numbered: Sequence[Source]) -> str:
         # Without a key in the settings, the SDK looks for credentials on its own.
         client = anthropic.Anthropic(api_key=key.get_secret_value() if key else None)
         answer = answer_question(question, numbered, client=client, model=settings.answer_model)
-    except anthropic.AuthenticationError:
-        _fail("the Anthropic API key is missing or not valid; set ANTHROPIC_API_KEY in .env")
-    except anthropic.RateLimitError:
-        _fail("the Anthropic API is rate limiting this key; try again in a minute")
-    except anthropic.APIStatusError as error:
-        _fail(f"the Anthropic API returned an error (HTTP {error.status_code})")
-    except anthropic.APIConnectionError:
-        _fail("could not reach the Anthropic API; check the network connection")
     except anthropic.AnthropicError as error:
-        _fail(f"could not call the Anthropic API: {error}")
+        _fail(explain_failure(error))
 
     lines = [answer.text, ""]
     if not answer.answered:
@@ -468,7 +460,13 @@ def evaluate_answer_quality(
     import anthropic
 
     from codesearch import store
-    from codesearch.answering import Answer, answer_question, number_sources
+    from codesearch.answering import (
+        INPUT_PRICE,
+        OUTPUT_PRICE,
+        Answer,
+        answer_question,
+        number_sources,
+    )
     from codesearch.config import get_settings
     from codesearch.evaluation import (
         AnswerRecord,
@@ -513,12 +511,11 @@ def evaluate_answer_quality(
 
         records = evaluate_answers(questions, targets, retrieve, answer, keep)
 
-    # Dollars per million tokens for the default model; change both if the model changes.
     report = render_answer_report(
         f"Answers for {name} at {snapshot.commit_sha[:12]} ({settings.answer_model})",
         records,
-        input_price=4.0,
-        output_price=20.0,
+        input_price=INPUT_PRICE,
+        output_price=OUTPUT_PRICE,
     )
     typer.echo("\n" + report)
     output.write_text(report, encoding="utf-8")
@@ -669,6 +666,45 @@ def evaluate_history_benchmark(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(report, encoding="utf-8")
         output.with_suffix(".jsonl").write_text(render_ranks(questions, results), encoding="utf-8")
+
+
+@app.command("profile")
+def profile_search(
+    benchmark: Annotated[Path, typer.Argument(help="TOML file of questions to run.")],
+    name: NameOption,
+    history: Annotated[
+        bool, typer.Option("--history", help="Profile history search instead of code search.")
+    ] = False,
+    output: Annotated[Path | None, typer.Option(help="Write the report to this file.")] = None,
+) -> None:
+    """Measure where the time of a search goes, stage by stage.
+
+    Every question of the benchmark is run once through hybrid search with
+    the reranker. The answers are not checked here; `eval` does that.
+    """
+    from codesearch.evaluation import load_questions, profile, render_profile
+    from codesearch.timing import Stages
+
+    questions = load_questions(benchmark)
+    searcher = (
+        _open_history_searcher(name, with_reranker=True)
+        if history
+        else _open_searcher(name, with_reranker=True)
+    )
+
+    def search(text: str, stages: Stages) -> object:
+        return searcher.hybrid(text, rerank=True, stages=stages)
+
+    # The first call after loading is slower than every later one, and would
+    # count as if it were typical. It is made here and thrown away.
+    search(questions[0].text, Stages())
+    samples = profile(questions, search)
+    kind = "History search" if history else "Code search"
+    report = render_profile(f"{kind} on {name}: time per stage", len(questions), samples)
+    typer.echo(report)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
 
 
 def _open_history_searcher(repo_name: str, with_reranker: bool) -> HistorySearcher:

@@ -541,3 +541,19 @@ def commits_with_prefix(connection: Connection, repo: str, prefix: str) -> list[
         {"repo": repo, "prefix": prefix},
     )
     return [row.sha for row in result]
+
+
+def list_repositories(connection: Connection) -> list[Row]:
+    """Every indexed repository with the size of its index and of its stored history."""
+    result = connection.execute(
+        text(
+            """
+            SELECT s.repo AS name, s.commit_sha AS "commit",
+                   (SELECT count(*) FROM files f WHERE f.snapshot_id = s.id) AS files,
+                   (SELECT count(*) FROM chunks c WHERE c.snapshot_id = s.id) AS chunks,
+                   (SELECT count(*) FROM commits k WHERE k.repo = s.repo) AS commits
+            FROM snapshots s ORDER BY s.repo
+            """
+        )
+    )
+    return [row._asdict() for row in result]

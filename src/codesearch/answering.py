@@ -19,6 +19,31 @@ _MAX_TOKENS = 16000
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _MARKER = re.compile(r"(?<![\w)])\[(\d+)\]")
 
+# Dollars per million tokens for the default answer model. Change both if the model changes.
+INPUT_PRICE = 4.0
+OUTPUT_PRICE = 20.0
+# What one answer cost on average over the 109 benchmark questions ($2.42 in all).
+TYPICAL_COST = 0.022
+
+
+def cost(input_tokens: int, output_tokens: int) -> float:
+    """What a call cost, in dollars."""
+    return (input_tokens * INPUT_PRICE + output_tokens * OUTPUT_PRICE) / 1_000_000
+
+
+def explain_failure(error: anthropic.AnthropicError) -> str:
+    """A message for the person asking; never the raw error, which can carry request details."""
+    if isinstance(error, anthropic.AuthenticationError):
+        return "the Anthropic API key is missing or not valid; set ANTHROPIC_API_KEY in .env"
+    if isinstance(error, anthropic.RateLimitError):
+        return "the Anthropic API is rate limiting this key; try again in a minute"
+    if isinstance(error, anthropic.APIStatusError):
+        return f"the Anthropic API returned an error (HTTP {error.status_code})"
+    if isinstance(error, anthropic.APIConnectionError):
+        return "could not reach the Anthropic API; check the network connection"
+    return "could not call the Anthropic API"
+
+
 SYSTEM_PROMPT = """\
 You answer questions about a code repository for a developer who is reading its code.
 

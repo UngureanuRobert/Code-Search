@@ -6,7 +6,7 @@ The rest of the code depends only on the two protocols, so where a model runs
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 # Chunks are capped by size at chunking time; this is a safety net for the
@@ -35,8 +35,12 @@ def batch_size_for(longest_characters: int, limit: int) -> int:
 
 
 class Embedder(Protocol):
-    name: str
-    dimension: int
+    # Read-only on purpose: an implementation may compute them, as the lazy one does.
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def dimension(self) -> int: ...
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]: ...
 
@@ -44,7 +48,8 @@ class Embedder(Protocol):
 
 
 class Reranker(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...
 
     def score(self, query: str, texts: Sequence[str]) -> list[float]: ...
 
@@ -78,6 +83,39 @@ class LocalEmbedder:
         return self.embed_documents([text])[0]
 
 
+class LazyEmbedder:
+    """An embedder that loads its model the first time it is needed.
+
+    A server answers many requests that never embed anything (a search by
+    name, a health check). Loading takes about a minute and over a gigabyte
+    of memory, so it waits for the first request that needs it.
+    """
+
+    def __init__(self, name: str, load: Callable[[str], Embedder] = LocalEmbedder) -> None:
+        self.name = name
+        self._load = load
+        self._model: Embedder | None = None
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
+    def model(self) -> Embedder:
+        if self._model is None:
+            self._model = self._load(self.name)
+        return self._model
+
+    @property
+    def dimension(self) -> int:
+        return self.model().dimension
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self.model().embed_documents(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.model().embed_query(text)
+
+
 class LocalReranker:
     """A cross-encoder run in this process.
 
@@ -101,3 +139,24 @@ class LocalReranker:
             show_progress_bar=False,
         )
         return [float(score) for score in scores]
+
+
+class LazyReranker:
+    """A reranker that loads its model the first time it is asked to score."""
+
+    def __init__(self, name: str, load: Callable[[str], Reranker] = LocalReranker) -> None:
+        self.name = name
+        self._load = load
+        self._model: Reranker | None = None
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
+    def model(self) -> Reranker:
+        if self._model is None:
+            self._model = self._load(self.name)
+        return self._model
+
+    def score(self, query: str, texts: Sequence[str]) -> list[float]:
+        return self.model().score(query, texts)

@@ -6,11 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from codesearch.evaluation import Target, evaluate, first_hit_rank, is_hit, load_questions
+from codesearch.evaluation import (
+    Question,
+    Target,
+    evaluate,
+    first_hit_rank,
+    is_hit,
+    load_questions,
+    profile,
+    render_profile,
+)
 from codesearch.indexer import module_name, searchable_text
 from codesearch.lexical import document_vector, query_vector, tokenize
 from codesearch.models import batch_size_for
 from codesearch.search import Hit, classify, code_names, fuse
+from codesearch.timing import Stages
 
 
 def hit(
@@ -197,3 +207,24 @@ def test_batches_shrink_as_texts_get_longer_so_memory_stays_bounded() -> None:
         batch_size_for(longest_characters=10**6, limit=8) == 1
     )  # texts are cut at the model's limit
     assert batch_size_for(longest_characters=0, limit=8) == 8
+
+
+def test_a_profile_reports_each_stage_with_its_share_of_the_time() -> None:
+    questions = [Question("q1", "c", "one", ("x",)), Question("q2", "c", "two", ("x",))]
+
+    def search(text: str, stages: Stages) -> None:
+        with stages.measure("keyword search"):
+            pass
+        if text == "two":  # like a reranker that only some questions reach
+            with stages.measure("rerank"):
+                pass
+
+    samples = profile(questions, search)
+
+    assert list(samples) == ["keyword search", "rerank"]
+    assert [len(values) for values in samples.values()] == [2, 1]
+    report = render_profile("Title", 2, {"keyword search": [1.0, 3.0], "rerank": [36.0]})
+    assert "| keyword search | 2 | 2.0 | 2.0 | 3.0 | 10.0% |" in report
+    assert "| rerank | 1 | 36.0 | 36.0 | 36.0 | 90.0% |" in report
+    assert "Mean time per question: 20 ms." in report
+    assert "Mean time per question: 0 ms." in render_profile("Empty", 0, {})

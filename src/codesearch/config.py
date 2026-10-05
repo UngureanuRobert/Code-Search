@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # at 60 requests an hour; a token raises that to 5,000.
     github_token: SecretStr | None = None
 
+    # The built web page (`npm run build` in web/). Served from / when it exists.
+    web_dir: Path = Path("web/dist")
+
     answer_model: str = "claude-opus-5-5"
     # Read under its usual name, without the prefix: it is the variable the
     # Anthropic SDK itself looks for. SecretStr keeps it out of logs and reprs.
