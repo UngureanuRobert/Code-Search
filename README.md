@@ -4,11 +4,56 @@ Search and question answering over git repositories that treats code as code:
 it indexes functions, classes and imports rather than windows of text, combines
 exact and semantic search, and cites `file:line` at a pinned commit.
 
-> **Status: in progress.** Indexing (incremental, driven by a webhook), search,
-> answers with checked citations, impact analysis and history (commits, pull
-> requests, issues) work today and are measured below. A web UI is planned;
-> see the [roadmap](#roadmap). Nothing in this README describes a feature
-> that does not exist yet without saying so.
+> **Status.** Everything in the [roadmap](#roadmap) is built and measured:
+> indexing (incremental, driven by a webhook), search, answers with checked
+> citations, impact analysis, history (commits, pull requests, issues) and a
+> web page over all of it. The numbers below come from one small repository
+> and a laptop CPU, and each section says what they do not show. One check is
+> still open: the Docker quick start has been run without the models, not yet
+> with them.
+
+![The search tab: a question, the time each stage took, and the results](docs/images/search.jpg)
+
+## Try it
+
+### Everything in Docker
+
+PostgreSQL, Qdrant, Redis, the API with the web page, and the background
+worker. Docker needs about 6 GB of memory, most of it for the two models.
+
+```console
+$ git clone https://github.com/pallets/itsdangerous repos/itsdangerous   # any repository; this one is small
+$ docker compose --profile app up -d --build
+$ docker compose exec api codesearch index /repos/itsdangerous --repo itsdangerous
+$ docker compose exec api codesearch history /repos/itsdangerous --repo itsdangerous
+```
+
+Then open <http://127.0.0.1:8000>. `dev/from-zero.sh` does exactly this from
+an empty directory and checks every kind of request. The first build downloads
+PyTorch (the image is 2.4 GB), and the first index downloads the embedding
+model. Without a GPU the models run on the CPU: searching by name is
+immediate, searching by meaning with the reranker takes several seconds.
+
+The Ask tab calls a paid API and is switched off until there is a key: copy
+`.env.example` to `.env`, set `ANTHROPIC_API_KEY`, and start again. The page
+states the cost (about two cents a question) next to the button.
+
+### The page
+
+| | |
+|---|---|
+| ![Impact](docs/images/impact.jpg) | ![History](docs/images/history.jpg) |
+| **Impact**: what depends on a definition, by distance, with how each link was found. | **History**: the commits behind a change, their pull request, and the definitions they changed. |
+
+### From the command line
+
+```console
+$ codesearch search "how are redirects followed" --repo httpx
+$ codesearch ask "How does the client pick a transport for a request?" --repo httpx
+$ codesearch impact Client.send --repo httpx
+$ codesearch changes "When was the proxies argument deprecated?" --repo httpx
+$ codesearch changes Client.send --repo httpx      # the history of one definition
+```
 
 ## Results so far
 
@@ -225,6 +270,49 @@ reading the code:
   broken code with several definitions on one line. Twenty thousand further
   random inputs pass after the fix, and the chunks of httpx are unchanged.
 
+### Where the time goes
+
+Every reply of the API says how long each stage took, and `codesearch profile`
+runs a whole question set to see where the time goes on average. Hybrid search
+with the reranker, on a laptop CPU
+([code](benchmarks/results/timing-httpx.md),
+[history](benchmarks/results/timing-history-httpx.md)):
+
+Code search, 75 questions, 7,134 ms per question on average:
+
+| Stage | Ran for | Mean ms | Median ms | Slowest ms | Share of the time |
+|---|---:|---:|---:|---:|---:|
+| classify | 75 | 0.0 | 0.0 | 0.1 | 0.0% |
+| symbol search | 75 | 6.4 | 7.2 | 32.3 | 0.1% |
+| keyword search | 75 | 7.9 | 7.9 | 23.2 | 0.1% |
+| embed question | 75 | 86.0 | 90.7 | 192.1 | 1.2% |
+| vector search | 75 | 8.9 | 9.2 | 17.7 | 0.1% |
+| fusion | 75 | 0.2 | 0.3 | 0.3 | 0.0% |
+| rerank | 47 | 11209.1 | 11197.0 | 14621.1 | 98.5% |
+
+History search, 72 questions, 11,679 ms per question on average:
+
+| Stage | Ran for | Mean ms | Median ms | Slowest ms | Share of the time |
+|---|---:|---:|---:|---:|---:|
+| keyword search | 72 | 8.1 | 8.0 | 11.4 | 0.1% |
+| embed question | 72 | 134.6 | 133.4 | 208.4 | 1.2% |
+| vector search | 72 | 11.8 | 9.6 | 28.2 | 0.1% |
+| symbol search | 72 | 6.1 | 0.2 | 25.0 | 0.1% |
+| fusion | 72 | 0.1 | 0.1 | 0.1 | 0.0% |
+| rerank | 72 | 11518.4 | 11409.4 | 14012.6 | 98.6% |
+
+- The reranker is all of it. Everything before it (finding names, matching
+  keywords, embedding the question, the vector lookup and the fusion) takes
+  about 110 ms together. The reranker reads thirty candidates with a
+  cross-encoder, which on a CPU is eleven seconds.
+- A question that is only a name skips the reranker (28 of the 75), which is
+  why the average question is faster than the average rerank.
+- The first search after the server starts also loads the models, about 13 s.
+  That is reported as a stage of its own. Searching by name, impact and the
+  history of a definition use no model and answer in 15 to 35 ms.
+- These are CPU numbers. The models are behind two small interfaces so that
+  they can run on a GPU instead; that has not been done here.
+
 ## Design
 
 Each decision is written up with its context, consequences and the
@@ -255,7 +343,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 6 | Reference graph and impact analysis, with a confidence level on every edge | done |
 | 7 | Incremental indexing, GitHub webhook, background workers | done |
 | 8 | History: commits, pull requests and issues linked to files and symbols | done |
-| 9 | Web UI, tracing, Docker images | planned |
+| 9 | Web page, time per stage, Docker image | done; the Docker run with the models is still to be verified |
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.
@@ -273,12 +361,27 @@ $ uv run mypy             # strict type checking
 $ uv run pre-commit install   # optional: run the checks before every commit
 ```
 
+The web page is in `web/` and needs [Node.js](https://nodejs.org/):
+
+```console
+$ cd web
+$ npm ci                  # install what package-lock.json lists
+$ npm test                # tests
+$ npm run lint            # lint
+$ npm run build           # type-check, then build into web/dist
+$ npm run dev             # or: a development server that reloads on change
+```
+
 ### Services
+
+For development the three services run in Docker and the application on
+the machine itself:
 
 ```console
 $ docker compose up -d           # PostgreSQL, Qdrant and Redis
 $ uv run alembic upgrade head    # create or update the database schema
-$ uv run codesearch serve         # API on http://127.0.0.1:8000, see /health
+$ uv run codesearch index path/to/repository --repo NAME
+$ uv run codesearch serve         # API and, once built, the page on http://127.0.0.1:8000
 $ uv run pytest -m integration   # tests that talk to the real services
 ```
 
@@ -315,9 +418,12 @@ src/codesearch/
   search.py       symbol, keyword and semantic search, fusion, reranking
   answering.py    answers from retrieved sources, with checked citations
   evaluation.py   benchmarks: questions, hit rules, Recall@K, MRR
-  api.py          HTTP API: health check and the GitHub webhook
+  service.py      what the application can do, behind one object
+  timing.py       how long each stage of a request took
+  api.py          HTTP API: the calls the page makes, health, the GitHub webhook
   worker.py       Celery job that indexes a pushed commit
   cli.py          the `codesearch` command
+web/              the page: React and TypeScript, built with Vite
 migrations/       database schema, one hand-written SQL step per change
 benchmarks/       question sets and the reports they produced
 tests/
