@@ -1,0 +1,100 @@
+// Small pure functions the components share. They hold no state and touch no
+// DOM, which is what makes them easy to test.
+
+import type { Mode, StageTime } from "./api";
+
+/**
+ * What to say while a search runs. Searching by name or by keywords uses no
+ * model; the other modes do, and the first of them after a start has to load it.
+ */
+export function waitingText(mode: Mode): string {
+  if (mode === "symbol" || mode === "keyword") return "Searching…";
+  return "Searching… The first search of this kind after the server starts loads the models, which takes about a minute.";
+}
+
+export function formatMs(ms: number): string {
+  if (ms < 1) return "<1 ms";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+export function shortSha(sha: string): string {
+  return sha.slice(0, 10);
+}
+
+/** The calendar date of an ISO timestamp, as written (no time zone arithmetic). */
+export function formatDate(iso: string): string {
+  return iso.slice(0, 10);
+}
+
+export function formatCost(dollars: number): string {
+  return dollars < 0.01 ? "under $0.01" : `$${dollars.toFixed(2)}`;
+}
+
+export interface StageShare extends StageTime {
+  /** Share of the total time, between 0 and 100. */
+  percent: number;
+}
+
+/** Each stage with its share of the total, for drawing the bar. */
+export function stageShares(timings: StageTime[]): StageShare[] {
+  const total = timings.reduce((sum, entry) => sum + entry.ms, 0);
+  return timings.map((entry) => ({
+    ...entry,
+    percent: total > 0 ? (100 * entry.ms) / total : 0,
+  }));
+}
+
+export type AnswerPart =
+  | { kind: "text"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "citation"; number: number };
+
+// Fenced code, inline code, or a citation marker such as [3]. A marker glued
+// to a name or a call, as in `parts[0]`, is an index and not a citation; the
+// server applies the same rule when it checks what an answer cites.
+const ANSWER_TOKEN = /```[\s\S]*?```|`[^`\n]*`|(?<![\w)])\[(\d+)\]/g;
+
+/**
+ * Cut an answer into text, code and citations, so that each citation can be
+ * drawn as a link to its source. A number that matches no source stays text.
+ */
+export function splitAnswer(answer: string, sources: readonly number[]): AnswerPart[] {
+  const parts: AnswerPart[] = [];
+  const known = new Set(sources);
+  let position = 0;
+  const text = (upTo: number) => {
+    if (upTo > position) parts.push({ kind: "text", text: answer.slice(position, upTo) });
+  };
+  for (const match of answer.matchAll(ANSWER_TOKEN)) {
+    const token = match[0];
+    const number = match[1] === undefined ? undefined : Number(match[1]);
+    if (number !== undefined && !known.has(number)) continue;
+    text(match.index);
+    if (number !== undefined) {
+      parts.push({ kind: "citation", number });
+    } else {
+      parts.push({ kind: "code", text: token.replace(/^```\w*\n?|```$|^`|`$/g, "") });
+    }
+    position = match.index + token.length;
+  }
+  text(answer.length);
+  return parts;
+}
+
+/** The lines of a chunk paired with their line numbers in the file. */
+export function numberedLines(text: string, firstLine: number): Array<[number, string]> {
+  const lines = text.replace(/\n$/, "").split("\n");
+  return lines.map((line, index) => [firstLine + index, line]);
+}
+
+/** Group items by a key, keeping the order in which keys first appear. */
+export function groupBy<T, K>(items: readonly T[], key: (item: T) => K): Array<[K, T[]]> {
+  const groups = new Map<K, T[]>();
+  for (const item of items) {
+    const group = groups.get(key(item));
+    if (group) group.push(item);
+    else groups.set(key(item), [item]);
+  }
+  return [...groups.entries()];
+}

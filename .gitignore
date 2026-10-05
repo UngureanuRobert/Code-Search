@@ -17,10 +17,16 @@ wheels/
 .coverage
 htmlcov/
 
+# Web page: installed packages (recreate with `npm ci` in web/); the build goes to web/dist
+node_modules/
+
 # Local configuration and secrets
 .env
 .env.*
 !.env.example
+
+# Clones of the repositories that are indexed
+repos/
 
 # Development VM state (see dev/vm)
 .vagrant/
