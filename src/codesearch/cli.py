@@ -459,7 +459,15 @@ def evaluate_graph(
                     continue
                 data = blobs.read(entry.blob_sha)
                 found = analyze(data, "python")
-                facts.append(FileFacts(entry.path, found.symbols, found.imports, found.references))
+                facts.append(
+                    FileFacts(
+                        entry.path,
+                        found.symbols,
+                        found.imports,
+                        found.references,
+                        found.attributes,
+                    )
+                )
                 sources[entry.path] = data.decode("utf-8", errors="replace")
     except GitError as error:
         _fail(str(error))

@@ -33,10 +33,10 @@ def test_an_annotated_parameter_holds_an_instance_of_its_annotation() -> None:
     }
 
 
-def test_an_annotation_that_is_not_one_class_says_nothing() -> None:
+def test_an_annotation_that_does_not_name_classes_says_nothing() -> None:
     assert receivers(
         """
-        def handle(items: list[Item], either: A | B, anything, *rest: Item, **named: Item):
+        def handle(items: list[Item], either: A | list[B], anything, *rest: Item, **named: Item):
             items.append(1)
             either.go()
             anything.go()
@@ -128,6 +128,36 @@ def test_a_name_bound_in_more_than_one_way_holds_nothing_known() -> None:
         "total.most_common": None,
         "error.explain": None,
     }
+
+
+def test_a_name_that_may_hold_one_of_several_classes_lists_them() -> None:
+    found = receivers(
+        """
+        def run(stream: Reader | Writer | None, other: typing.Union[A, "B"], fast):
+            stream.close()
+            other.go()
+            if fast:
+                client = Quick()
+            else:
+                client = Careful()
+            client.get("x")
+        """
+    )
+
+    assert found["stream.close"] == "Reader()|Writer()"  # None is nothing to call on
+    assert found["other.go"] == "A()|B()"
+    assert found["client.get"] == "Careful()|Quick()"
+
+
+def test_too_many_alternatives_say_nothing() -> None:
+    found = receivers(
+        """
+        def run(thing: A | B | C | D | E | F | G):
+            thing.go()
+        """
+    )
+
+    assert found["thing.go"] is None
 
 
 def test_binding_the_same_thing_twice_is_still_one_thing() -> None:
@@ -229,10 +259,47 @@ def test_what_an_attribute_holds_is_read_from_all_methods_of_the_class() -> None
     assert found["self._pool.release"] == "Pool()"
     assert found["self.headers.get"] == "Headers()"
     assert found["self.cache.clear"] == "Cache()"  # declared on the class: that wins
-    assert found["self.mixed.go"] is None  # two methods assign two different things
+    # Two methods assign two different things: it holds one of them.
+    assert found["self.mixed.go"] == "First()|Second()"
     assert found["self.loose.go"] is None
     assert found["self.unknown.go"] is None
     assert found["self.plain"] is None  # a method of the class itself: nothing to describe
+
+
+def test_what_each_class_says_about_its_attributes_is_kept_for_other_files() -> None:
+    result = analyze(
+        dedent(
+            """
+            class Reply:
+                status: int
+                cache: Cache
+
+                def __init__(self, stream: Reader | Writer | None, raw):
+                    self.headers = Headers(raw)
+                    self.stream = stream
+                    self.raw = raw
+
+                def reset(self):
+                    self.stream = Detached()
+
+            class Other:
+                def __init__(self):
+                    self.reply = Reply(None, None)
+            """
+        )
+        .lstrip("\n")
+        .encode(),
+        "python",
+    )
+
+    assert [(a.owner, a.name, a.holds) for a in result.attributes] == [
+        ("Reply", "cache", "Cache()"),
+        ("Reply", "headers", "Headers()"),
+        ("Reply", "status", "int()"),
+        # One of three things: what the parameter may be, or what `reset` puts there.
+        ("Reply", "stream", "Detached()|Reader()|Writer()"),
+        ("Other", "reply", "Reply()"),
+    ]  # `raw` is assigned something nothing describes, so nothing is said about it
 
 
 def test_super_calls_and_other_chains_get_no_receiver() -> None:

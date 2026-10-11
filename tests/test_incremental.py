@@ -56,6 +56,7 @@ class Sandbox:
             "chunks": "SELECT path, start_line, end_line, kind, symbol, text FROM chunks",
             "imports": "SELECT path, module, name, alias, level, line, scope FROM imports",
             "refs": "SELECT path, name, kind, line, scope, receiver FROM refs",
+            "attributes": "SELECT path, owner, name, holds FROM attributes",
             "edges": "SELECT source_path, source_qualname, target_path, target_qualname, kind, "
             "confidence, line FROM edges",
         }

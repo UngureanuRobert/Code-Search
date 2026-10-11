@@ -39,6 +39,26 @@ REPO = {
 
         def tidy(record):
             return record.validate("x")
+
+        def outer(items):
+            def helper(item):
+                return finish()
+
+            class Box:
+                def fill(self):
+                    return helper(self)
+
+            def twice(item):
+                return helper(helper(item))
+
+            return [twice(item) for item in items], Box().fill()
+
+        class Report:
+            def helper(self):
+                return 1
+
+            def build(self):
+                return helper()
         """,
     "pkg/helpers.py": """
         def clean():
@@ -71,7 +91,15 @@ def edges() -> list[Edge]:
     facts = []
     for path, code in REPO.items():
         analysis = analyze(dedent(code).lstrip("\n").encode(), "python")
-        facts.append(FileFacts(path, analysis.symbols, analysis.imports, analysis.references))
+        facts.append(
+            FileFacts(
+                path,
+                analysis.symbols,
+                analysis.imports,
+                analysis.references,
+                analysis.attributes,
+            )
+        )
     return resolve(facts)
 
 
@@ -112,6 +140,23 @@ def test_a_method_on_an_unknown_object_is_a_guess_only_when_the_name_is_unique()
 def test_a_method_on_a_variable_whose_class_is_known_is_not_a_guess() -> None:
     # `user = User()` says what `user` holds; tests/test_typed_graph.py has the rest.
     assert found("pkg/core.py::run", "pkg/models.py::User.rename") == ("call", "typed")
+
+
+def test_a_function_defined_inside_another_is_found_from_where_it_can_be_seen() -> None:
+    inner = "pkg/core.py::outer.helper"
+    # From the function it is defined in, from one next to it, and from a
+    # method of a class next to it: all of them see it.
+    assert found("pkg/core.py::outer", "pkg/core.py::outer.twice") == ("call", "local")
+    assert found("pkg/core.py::outer.twice", inner) == ("call", "local")
+    assert found("pkg/core.py::outer.Box.fill", inner) == ("call", "local")
+    assert found("pkg/core.py::outer", "pkg/core.py::outer.Box") == ("call", "local")
+    # ...and it still sees the top level of the file.
+    assert found("pkg/core.py::outer.helper", "pkg/core.py::finish") == ("call", "local")
+
+
+def test_a_method_does_not_see_the_other_names_of_its_class() -> None:
+    # `helper()` in `Report.build` is not `Report.helper`: that would be `self.helper()`.
+    assert not [edge for edge in edges() if "::".join(edge.source) == "pkg/core.py::Report.build"]
 
 
 def test_names_from_outside_the_repository_produce_no_edge() -> None:

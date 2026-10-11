@@ -24,6 +24,7 @@ from sqlalchemy import Engine
 from codesearch import store
 from codesearch.analysis import analyze
 from codesearch.domain import (
+    Attribute,
     Chunk,
     ChunkKind,
     FileAnalysis,
@@ -263,7 +264,7 @@ class _Rows:
     def __init__(self, repo_name: str) -> None:
         self.repo = repo_name
         self.tables: dict[str, list[store.Row]] = {
-            name: [] for name in ("files", "symbols", "chunks", "imports", "refs")
+            name: [] for name in ("files", "symbols", "chunks", "imports", "refs", "attributes")
         }
         self.texts: list[str] = []
 
@@ -318,6 +319,15 @@ class _Rows:
                         "line": reference.line,
                         "scope": reference.scope,
                         "receiver": reference.receiver,
+                    }
+                )
+            for attribute in analysis.attributes:
+                self.tables["attributes"].append(
+                    {
+                        **base,
+                        "owner": attribute.owner,
+                        "name": attribute.name,
+                        "holds": attribute.holds,
                     }
                 )
             for chunk in analysis.chunks:
@@ -464,6 +474,10 @@ def _edge_rows(
                         row["receiver"],
                     )
                     for row in stored["refs"]
+                ],
+                attributes=[
+                    Attribute(row["owner"], row["name"], row["holds"])
+                    for row in stored["attributes"]
                 ],
             )
         )

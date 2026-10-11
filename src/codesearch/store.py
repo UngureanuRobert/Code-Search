@@ -111,7 +111,7 @@ def finish_update(connection: Connection, snapshot_id: int, commit_sha: str) -> 
     )
 
 
-_FILE_TABLES = ("files", "symbols", "chunks", "imports", "refs")
+_FILE_TABLES = ("files", "symbols", "chunks", "imports", "refs", "attributes")
 
 
 def indexed_files(connection: Connection, snapshot_id: int) -> dict[str, str]:
@@ -159,7 +159,7 @@ def delete_paths(connection: Connection, snapshot_id: int, paths: Sequence[str] 
 
 
 def load_graph_inputs(connection: Connection, snapshot_id: int) -> dict[str, dict[str, list[Row]]]:
-    """Per path, the stored symbols, imports and references: what graph resolution reads."""
+    """Per path, what graph resolution reads: symbols, imports, references, attributes."""
     queries = {
         "symbols": "SELECT path, name, qualname, kind, start_line, end_line, signature, bases "
         "FROM symbols WHERE snapshot_id = :snapshot ORDER BY path, start_line, id",
@@ -167,11 +167,13 @@ def load_graph_inputs(connection: Connection, snapshot_id: int) -> dict[str, dic
         "FROM imports WHERE snapshot_id = :snapshot ORDER BY path, line",
         "refs": "SELECT path, name, kind, line, scope, receiver "
         "FROM refs WHERE snapshot_id = :snapshot ORDER BY path, line",
+        "attributes": "SELECT path, owner, name, holds "
+        "FROM attributes WHERE snapshot_id = :snapshot ORDER BY path, owner, name",
     }
     by_path: dict[str, dict[str, list[Row]]] = {}
     for table, query in queries.items():
         for row in connection.execute(text(query), {"snapshot": snapshot_id}):
-            entry = by_path.setdefault(row.path, {"symbols": [], "imports": [], "refs": []})
+            entry = by_path.setdefault(row.path, {name: [] for name in queries})
             entry[table].append(row._asdict())
     return by_path
 

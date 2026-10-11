@@ -7,12 +7,12 @@ from typing import Protocol
 
 from tree_sitter import Language, Node
 
-from codesearch.domain import Import, Reference, Symbol
+from codesearch.domain import Attribute, Import, Reference, Symbol
 from codesearch.text import LineIndex
 
 
 class Extractor(Protocol):
-    """Turns a syntax tree into symbols, imports and references.
+    """Turns a syntax tree into symbols, imports, references and what attributes hold.
 
     This is the only language-specific code in the pipeline. Chunking works on
     any tree-sitter tree once it knows which nodes are definitions.
@@ -26,7 +26,7 @@ class Extractor(Protocol):
 
     def extract(
         self, root: Node, lines: LineIndex
-    ) -> tuple[list[Symbol], list[Import], list[Reference]]: ...
+    ) -> tuple[list[Symbol], list[Import], list[Reference], list[Attribute]]: ...
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,12 +7,15 @@ snapshot at once: an import in one file points at a definition in another.
 Python is dynamic, so resolution is honest about how sure it is. Every edge
 carries a confidence:
 
-- ``local``      a definition at the top level of the same file
+- ``local``      a definition in the same file: at its top level, or inside the
+                 function the name is used in or one around it
 - ``import``     reached through the file's imports, following re-exports
 - ``self``       ``self.method`` where the enclosing class defines ``method``
 - ``inherited``  found on a base class of the enclosing class
-- ``typed``      a method of the class a variable holds, where an annotation or
-                 the call that created the variable says which class that is
+- ``typed``      a method of the class a variable or attribute holds, where an
+                 annotation or the call that created it says which class that is.
+                 Where it may hold one of several classes, the call counts only
+                 if all of those that have the method lead to the same one
 - ``name``       a guess: the only definition in the repository with that name
 
 Anything else is left unresolved rather than guessed.
@@ -26,7 +29,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from codesearch.domain import Import, Reference, ReferenceKind, Symbol, SymbolKind
+from codesearch.domain import (
+    Attribute,
+    Import,
+    Reference,
+    ReferenceKind,
+    Symbol,
+    SymbolKind,
+)
 from codesearch.languages import is_test_path
 
 _MAX_HOPS = 6  # re-export chains and class hierarchies longer than this are not followed
@@ -60,6 +70,7 @@ class FileFacts:
     symbols: Sequence[Symbol]
     imports: Sequence[Import]
     references: Sequence[Reference]
+    attributes: Sequence[Attribute] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +108,8 @@ class _Index:
     )  # path -> qualname -> symbol
     imports: dict[str, Sequence[Import]] = field(default_factory=dict)
     by_name: dict[str, list[Node]] = field(default_factory=lambda: defaultdict(list))
+    # class -> attribute name -> what it holds, written like a receiver
+    attributes: dict[Node, dict[str, str]] = field(default_factory=dict)
 
     def has(self, path: str, qualname: str) -> bool:
         return qualname in self.symbols.get(path, {})
@@ -129,6 +142,9 @@ def resolve_references(
                 index.by_name[symbol.name].append((facts.path, symbol.qualname))
         index.symbols[facts.path] = table
         index.imports[facts.path] = facts.imports
+        for attribute in facts.attributes:
+            held = index.attributes.setdefault((facts.path, attribute.owner), {})
+            held[attribute.name] = attribute.holds
 
     return [
         (facts.path, reference, _resolve_reference(index, facts.path, reference))
@@ -156,6 +172,14 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
                 return found
         return _guess_by_name(index, rest[-1])
 
+    # A name is looked up in the enclosing functions before the module, as Python does.
+    inner = _defined_around(index, path, root, reference.scope)
+    if inner is not None:
+        qualname = ".".join([inner, *rest])
+        while not index.has(path, qualname):
+            qualname = qualname.rpartition(".")[0]
+        return (path, qualname), "local"
+
     bound = _binding(index, path, root, reference.scope)
     if bound is not None:
         target = _follow(index, bound, rest)
@@ -179,18 +203,55 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
 
 def _resolve_typed(index: _Index, path: str, reference: Reference, parts: list[str]) -> Node | None:
     """The method a call lands on, given what the variable it is called on holds."""
-    attributes = parts[2:] if parts[0] in ("self", "cls") else parts[1:]
-    owner = _instance(index, path, reference.scope, reference.receiver or "")
-    if owner is None or not attributes:
+    names = parts[2:] if parts[0] in ("self", "cls") else parts[1:]
+    owners = _instances(index, path, reference.scope, reference.receiver or "")
+    if not owners or not names:
         return None
-    for name in attributes[:-1]:
-        # `response.headers.get`: `headers` has to be a property that says what it returns.
-        member = _find_member(index, owner, name, True, _MAX_HOPS)
-        owner = _declared_class(index, member[0], False) if member is not None else None
-        if owner is None:
+    for name in names[:-1]:
+        # `response.headers.get`: what does the `headers` of each class hold?
+        owners = list(dict.fromkeys(held for owner in owners for held in _held(index, owner, name)))
+        if not owners:
             return None
-    found = _find_member(index, owner, attributes[-1], True, _MAX_HOPS)
-    return found[0] if found is not None else None
+    # The variable holds one of `owners`. Those without the method cannot be
+    # what it holds at this call; the others have to agree on where it leads.
+    found = [_find_member(index, owner, names[-1], True, _MAX_HOPS) for owner in owners]
+    targets = {member[0] for member in found if member is not None}
+    return targets.pop() if len(targets) == 1 else None
+
+
+def _held(index: _Index, owner: Node, name: str) -> list[Node]:
+    """The classes an attribute of a class holds: a property's return type, or what is assigned."""
+    member = _find_member(index, owner, name, True, _MAX_HOPS)
+    if member is not None:
+        declared = _declared_class(index, member[0], False)
+        return [declared] if declared is not None else []
+    for holder in _lineage(index, owner, _MAX_HOPS):
+        holds = index.attributes.get(holder, {}).get(name)
+        if holds is not None:
+            # Names in it are those of the class's own file; `self` is the class.
+            return _instances(index, holder[0], holder[1], holds)
+    return []
+
+
+def _instances(index: _Index, path: str, scope: str | None, receiver: str) -> list[Node]:
+    """The classes a receiver such as ``Reader()|Writer()`` may be an instance of.
+
+    An alternative that names nothing in the repository, a builtin or a class
+    of a dependency, is left out: no call on it can land here. One that names
+    something here which is not a class, an alias or a type variable, could
+    mean anything, and then nothing is claimed at all.
+    """
+    classes: dict[Node, None] = {}
+    for alternative in receiver.split("|"):
+        head = alternative.partition("(")[0]
+        named = _resolve_reference(index, path, Reference(head, ReferenceKind.CALL, 0, scope))
+        if named is None:
+            continue
+        found = _instance(index, path, scope, alternative)
+        if found is None:
+            return []
+        classes[found] = None
+    return list(classes)
 
 
 def _instance(index: _Index, path: str, scope: str | None, receiver: str) -> Node | None:
@@ -303,6 +364,25 @@ def _first_argument(arguments: str) -> str:
     return arguments
 
 
+def _defined_around(index: _Index, path: str, name: str, scope: str | None) -> str | None:
+    """Qualname of a function or class called ``name`` defined where ``scope`` can see it.
+
+    That is inside ``scope`` itself or inside a function around it. A class on
+    the way out is skipped: the body of a method does not see the names of its
+    class. The top level of the file is not looked at here.
+    """
+    symbols = index.symbols.get(path, {})
+    current, innermost = scope, True
+    while current:
+        owner = symbols.get(current)
+        through_class = owner is not None and owner.kind is SymbolKind.CLASS and not innermost
+        found = symbols.get(f"{current}.{name}")
+        if not through_class and found is not None and found.kind is not SymbolKind.VARIABLE:
+            return f"{current}.{name}"
+        current, innermost = current.rpartition(".")[0], False
+    return None
+
+
 def _guess_by_name(index: _Index, name: str) -> tuple[Node, str] | None:
     candidates = index.by_name.get(name, [])
     return (candidates[0], "name") if len(candidates) == 1 else None
@@ -326,7 +406,19 @@ def _find_member(
         return (path, f"{qualname}.{name}"), "self"
     if hops == 0:
         return None
-    for base in index.symbols[path][qualname].bases:
+    for base in _base_classes(index, owner):
+        found = _find_member(index, base, name, True, hops - 1)
+        if found is not None:
+            return found[0], "inherited"
+    return None
+
+
+def _base_classes(index: _Index, owner: Node) -> list[Node]:
+    """The base classes of a class that are defined in the repository."""
+    path, qualname = owner
+    symbol = index.symbols.get(path, {}).get(qualname)
+    bases = []
+    for base in symbol.bases if symbol is not None else ():
         resolved = _resolve_reference(
             index,
             path,
@@ -336,14 +428,18 @@ def _find_member(
         )
         if resolved is None:
             continue
-        base_node = resolved[0]
-        symbol = index.symbols.get(base_node[0], {}).get(base_node[1])
-        if symbol is None or symbol.kind is not SymbolKind.CLASS:
-            continue
-        found = _find_member(index, base_node, name, True, hops - 1)
-        if found is not None:
-            return found[0], "inherited"
-    return None
+        found = index.symbols.get(resolved[0][0], {}).get(resolved[0][1])
+        if found is not None and found.kind is SymbolKind.CLASS:
+            bases.append(resolved[0])
+    return bases
+
+
+def _lineage(index: _Index, owner: Node, hops: int) -> list[Node]:
+    """A class and, after it, its bases and theirs: where an attribute is looked for, in order."""
+    found = [owner]
+    for base in _base_classes(index, owner) if hops else ():
+        found += [node for node in _lineage(index, base, hops - 1) if node not in found]
+    return found
 
 
 def _binding(

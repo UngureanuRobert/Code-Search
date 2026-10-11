@@ -52,7 +52,7 @@ def analyze(
     spec = get_language(language)
     tree = Parser(spec.grammar).parse(source)
     root = tree.root_node
-    symbols, imports, references = spec.extractor.extract(root, lines)
+    symbols, imports, references, attributes = spec.extractor.extract(root, lines)
     chunks = chunk_tree(root, lines, symbols, spec.comment_types, config)
     return FileAnalysis(
         language=spec.name,
@@ -61,4 +61,5 @@ def analyze(
         chunks=tuple(chunks),
         has_syntax_errors=root.has_error,
         references=tuple(references),
+        attributes=tuple(attributes),
     )

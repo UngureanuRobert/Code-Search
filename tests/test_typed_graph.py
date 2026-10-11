@@ -30,9 +30,37 @@ LIBRARY = {
             def get(self, key):
                 return key
 
+        class Reader:
+            def shut(self):
+                return None
+
+            def pull(self):
+                return b""
+
+        class Writer:
+            def sync(self):
+                return None
+
+            def pull(self):
+                return b""
+
+        class Detached(Reader, Writer):
+            pass
+
+        Anything = typing.Union[Reader, Writer]
+
         class Reply(Message):
-            def __init__(self):
+            def __init__(self, stream: "Reader | Writer | None" = None):
                 self._headers = Headers()
+                self.extras = Headers()
+                self.stream = stream
+
+            def detach(self):
+                self.stream = Detached()
+
+            def finish(self):
+                self.stream.shut()
+                self.stream.pull()
 
             @property
             def headers(self) -> Headers:
@@ -158,6 +186,32 @@ USES = {
         def hidden(web: web.Request):
             web.get("a")
         """,
+    "use/attributes.py": """
+        import io
+
+        import web
+        from web.models import Anything, Reader, Reply, Writer
+
+        def reads_an_attribute(reply: Reply):
+            reply.extras.get("a")
+
+        class Late(Reply):
+            pass
+
+        def on_a_subclass(late: Late):
+            late.extras.get("a")
+
+        def one_of_two(stream: Reader | Writer):
+            stream.shut()
+            stream.sync()
+            stream.pull()
+
+        def one_of_them_is_elsewhere(stream: Reader | io.BytesIO | None):
+            stream.shut()
+
+        def an_alias_could_be_anything(stream: Reader | Anything):
+            stream.shut()
+        """,
 }
 
 
@@ -166,7 +220,15 @@ def edges(*repositories: dict[str, str]) -> list[Edge]:
     for repository in repositories:
         for path, code in repository.items():
             analysis = analyze(dedent(code).lstrip("\n").encode(), "python")
-            facts.append(FileFacts(path, analysis.symbols, analysis.imports, analysis.references))
+            facts.append(
+                FileFacts(
+                    path,
+                    analysis.symbols,
+                    analysis.imports,
+                    analysis.references,
+                    analysis.attributes,
+                )
+            )
     return resolve(facts)
 
 
@@ -241,6 +303,39 @@ def test_attributes_of_self_are_typed_from_the_whole_class() -> None:
         "web/models.py::Reply": "import",
     }
     assert targets("web/client.py::Client.last") == {"web/models.py::Reply.json": "typed"}
+
+
+def test_an_attribute_of_another_class_is_followed_through_what_that_class_assigns() -> None:
+    # `reply.extras` is no property: `Reply.__init__` assigns it a `Headers`.
+    assert targets("use/attributes.py::reads_an_attribute") == {
+        "web/models.py::Headers.get": "typed"
+    }
+    # ...and a subclass that says nothing about it has it from its base.
+    assert targets("use/attributes.py::on_a_subclass") == {"web/models.py::Headers.get": "typed"}
+
+
+def test_a_variable_that_holds_one_of_several_classes_resolves_only_where_they_agree() -> None:
+    assert targets("use/attributes.py::one_of_two") == {
+        "web/models.py::Reader.shut": "typed",  # only `Reader` has a `shut`
+        "web/models.py::Writer.sync": "typed",  # only `Writer` has a `sync`
+        # both have a `pull`, and which one runs depends on what arrives: no claim
+    }
+    # `Reply.stream` is a parameter that may be either, or a `Detached`, which is both.
+    assert targets("web/models.py::Reply.finish") == {"web/models.py::Reader.shut": "typed"}
+
+
+def test_a_class_from_elsewhere_among_the_alternatives_is_left_out() -> None:
+    assert targets("use/attributes.py::one_of_them_is_elsewhere") == {
+        "web/models.py::Reader.shut": "typed"
+    }
+
+
+def test_an_alias_among_the_alternatives_means_nothing_is_claimed() -> None:
+    # `Anything` is a name of this repository that is not a class. `shut`
+    # exists once, so the call stays the guess by name it would have been.
+    assert targets("use/attributes.py::an_alias_could_be_anything") == {
+        "web/models.py::Reader.shut": "name"
+    }
 
 
 def test_what_cannot_be_known_is_not_claimed() -> None:

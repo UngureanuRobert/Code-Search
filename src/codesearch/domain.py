@@ -128,6 +128,7 @@ class Reference:
     - ``httpx.Client()``        ``client = httpx.Client(...)``
     - ``httpx.Client(with)``    ``with httpx.Client(...) as client:``
     - ``httpx.Client().get()``  ``response = client.get(...)``, with ``client`` as above
+    - ``Reader()|Writer()``     annotated ``Reader | Writer``, or assigned one of the two
 
     For ``self.attribute.method()`` it describes ``self.attribute``.
     """
@@ -172,6 +173,23 @@ class Chunk:
 
 
 @dataclass(frozen=True, slots=True)
+class Attribute:
+    """What an attribute of a class holds, as far as the class itself says.
+
+    ``holds`` is written like the receiver of a reference: ``Headers()`` for
+    ``self.headers = Headers(...)`` or ``headers: Headers``. When the methods
+    of the class assign different things, all of them are listed, separated by
+    ``|``. Like a reference it is only a description; which classes it names is
+    worked out for a whole snapshot.
+    """
+
+    owner: str
+    """Qualname of the class."""
+    name: str
+    holds: str
+
+
+@dataclass(frozen=True, slots=True)
 class FileAnalysis:
     """Everything derived from one file's bytes."""
 
@@ -181,3 +199,4 @@ class FileAnalysis:
     chunks: tuple[Chunk, ...]
     has_syntax_errors: bool = False
     references: tuple[Reference, ...] = ()
+    attributes: tuple[Attribute, ...] = ()

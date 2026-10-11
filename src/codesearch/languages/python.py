@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from codesearch.domain import Import, Reference, ReferenceKind, Symbol, SymbolKind
+from codesearch.domain import Attribute, Import, Reference, ReferenceKind, Symbol, SymbolKind
 from codesearch.text import LineIndex
 
 _DEFINITIONS = ("function_definition", "class_definition")
@@ -19,6 +19,9 @@ _MAX_VARIABLE_SIGNATURE = 120
 _SELF = ("self", "cls")
 # `a().b().c()`: what a variable holds is followed through at most this many calls.
 _MAX_TYPE_CALLS = 3
+# A variable may hold one of several things (`Reader | Writer`); more than this
+# many and saying what it holds says nothing.
+_MAX_ALTERNATIVES = 6
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
@@ -40,12 +43,17 @@ class _Scope:
 class PythonExtractor:
     def extract(
         self, root: Node, lines: LineIndex
-    ) -> tuple[list[Symbol], list[Import], list[Reference]]:
+    ) -> tuple[list[Symbol], list[Import], list[Reference], list[Attribute]]:
         walk = _Walk(lines)
         walk.visit(root, _Scope())
         walk.calls(root, None, _local_types(None, root)[0], {})
         walk.references.sort(key=lambda reference: reference.line)
-        return walk.symbols, walk.imports, walk.references
+        attributes = [
+            Attribute(owner, name, holds)
+            for owner, found in walk.attributes.items()
+            for name, holds in sorted(found.items())
+        ]
+        return walk.symbols, walk.imports, walk.references, attributes
 
 
 class _Walk:
@@ -55,7 +63,7 @@ class _Walk:
         self.imports: list[Import] = []
         self.references: list[Reference] = []
         # Per class, what its `self.attribute`s hold, where the code says.
-        self._attributes: dict[str, dict[str, str]] = {}
+        self.attributes: dict[str, dict[str, str]] = {}
 
     def visit(self, node: Node, scope: _Scope) -> None:
         for child in node.named_children:
@@ -121,11 +129,11 @@ class _Walk:
             self._refer(_chain(base), ReferenceKind.INHERIT, line, qualname)
         if body is not None:
             if is_class:
-                self._attributes[qualname] = _attribute_types(body)
+                self.attributes[qualname] = _attribute_types(body)
             self.visit(body, _Scope(qualname, kind))
             types = {} if is_class else _local_types(node, body)[0]
             is_method = kind is SymbolKind.METHOD and scope.qualname is not None
-            attributes = self._attributes.get(scope.qualname or "", {}) if is_method else {}
+            attributes = self.attributes.get(scope.qualname or "", {}) if is_method else {}
             self.calls(body, qualname, types, attributes)
 
     def calls(
@@ -264,11 +272,12 @@ def _receiver(name: str, types: Mapping[str, str], attributes: Mapping[str, str]
 def _local_types(function: Node | None, body: Node) -> tuple[dict[str, str], frozenset[str]]:
     """What the local names of a function hold, and all the names it binds.
 
-    A name has a type only if every place that binds it says the same thing:
+    A name has a type only if every place that binds it says what it binds:
     a parameter with an annotation, ``name: T``, ``name = Callee(...)``,
-    ``with Callee(...) as name``. One other assignment to the same name and
-    it is unknown. The order of statements is not followed, so anything less
-    strict would be a guess presented as a fact.
+    ``with Callee(...) as name``. One assignment that says nothing and the
+    name is unknown; the order of statements is not followed, so anything
+    less strict would be a guess presented as a fact. Places that say
+    different things make alternatives: the name holds one of them.
     """
     bound: _Bound = {}
     parameters = function.child_by_field_name("parameters") if function is not None else None
@@ -288,11 +297,11 @@ def _local_types(function: Node | None, body: Node) -> tuple[dict[str, str], fro
             for child in node.named_children:
                 _bind_unknown(child, bound)
 
-    stated = {name: _only(found) for name, found in bound.items()}
+    stated = {name: _agreed(found) for name, found in bound.items()}
     types: dict[str, str] = {}
     for name in stated:
         expression = _through_locals(stated[name], stated, frozenset({name}))
-        if expression is not None and expression.count("(") <= _MAX_TYPE_CALLS:
+        if expression is not None:
             types[name] = expression
     return types, frozenset(bound)
 
@@ -307,7 +316,8 @@ def _attribute_types(class_body: Node) -> dict[str, str]:
     """What the ``self.attribute``s of a class hold, read from all of its methods.
 
     An annotation is a statement of intent and wins over what is assigned.
-    Without one, every assignment to the attribute has to agree.
+    Without one, every assignment to the attribute has to say what it assigns;
+    the attribute then holds one of those things.
     """
     declared: _Bound = {}
     assigned: _Bound = {}
@@ -325,9 +335,9 @@ def _attribute_types(class_body: Node) -> dict[str, str]:
                     declared.setdefault(_text(target), set()).add(_annotated(annotation))
     types: dict[str, str] = {}
     for name in declared.keys() | assigned.keys():
-        expression = _only(declared[name]) if name in declared else _only(assigned[name])
-        if expression is not None and expression.count("(") <= _MAX_TYPE_CALLS:
-            types[name] = expression
+        expression = _agreed(declared[name]) if name in declared else _agreed(assigned[name])
+        if expression is not None:
+            types[name] = expression.replace(_OUTSIDE, "")
     return types
 
 
@@ -374,9 +384,21 @@ def _statements(body: Node) -> list[Node]:
     return found
 
 
-def _only(found: set[str | None]) -> str | None:
-    """The one description all bindings of a name agree on, if there is one."""
-    return next(iter(found)) if len(found) == 1 else None
+def _agreed(found: set[str | None]) -> str | None:
+    """What a name holds going by all its bindings: one thing, or one of a few.
+
+    None if any binding says nothing, or if together they say too much.
+    """
+    if not found or None in found:
+        return None
+    alternatives = sorted({alternative for said in found if said for alternative in _split(said)})
+    return "|".join(alternatives) if len(alternatives) <= _MAX_ALTERNATIVES else None
+
+
+def _split(description: str) -> list[str]:
+    """The alternatives of a description, each keeping the mark of where it came from."""
+    mark = _OUTSIDE if description.startswith(_OUTSIDE) else ""
+    return [mark + alternative for alternative in description.removeprefix(_OUTSIDE).split("|")]
 
 
 def _through_locals(
@@ -392,18 +414,28 @@ def _through_locals(
     """
     if expression is None:
         return None
-    if expression.startswith(_OUTSIDE):
-        return expression.removeprefix(_OUTSIDE)
-    match = _NAME.match(expression)
-    root = match.group() if match else ""
-    local = root in stated if known is None else root in known
-    if not local or root in _SELF:
-        return expression
-    rest = expression[len(root) :]
-    if root in seen or not rest.startswith("."):
-        return None  # defined in terms of itself, or a local being called
-    base = _through_locals(stated.get(root), stated, seen | {root}, known)
-    return None if base is None else base + rest
+    rewritten: dict[str, None] = {}
+    for alternative in expression.split("|"):
+        if alternative.startswith(_OUTSIDE):
+            found: list[str] = [alternative.removeprefix(_OUTSIDE)]
+        else:
+            match = _NAME.match(alternative)
+            root = match.group() if match else ""
+            local = root in stated if known is None else root in known
+            if not local or root in _SELF:
+                found = [alternative]
+            else:
+                rest = alternative[len(root) :]
+                if root in seen or not rest.startswith("."):
+                    return None  # defined in terms of itself, or a local being called
+                base = _through_locals(stated.get(root), stated, seen | {root}, known)
+                if base is None:
+                    return None
+                found = [held + rest for held in base.split("|")]
+        if any(held.count("(") > _MAX_TYPE_CALLS for held in found):
+            return None
+        rewritten.update(dict.fromkeys(found))
+    return "|".join(rewritten) if len(rewritten) <= _MAX_ALTERNATIVES else None
 
 
 def _bind_parameter(parameter: Node, bound: _Bound) -> None:
@@ -476,43 +508,58 @@ def _called(value: Node, how: str = "()") -> str | None:
 
 
 def _annotated(annotation: Node) -> str | None:
-    """``T()`` for an annotation that means "an instance of T"; None for anything looser."""
-    name = _annotation_name(annotation)
-    return f"{name}()" if name else None
+    """``T()`` for an annotation that means "an instance of T"; None for anything looser.
+
+    ``A | B`` and ``Union[A, B]`` give ``A()|B()``: an instance of one of them.
+    ``None`` in a union is left out, since nothing is called on it.
+    """
+    names = _annotation_names(annotation)
+    if not names or len(names) > _MAX_ALTERNATIVES:
+        return None
+    return "|".join(f"{name}()" for name in dict.fromkeys(names))
 
 
-def _annotation_name(node: Node) -> str | None:
+def _annotation_names(node: Node) -> list[str] | None:
+    """The classes an annotation names; None if any part of it is not simply a class."""
     kind = node.type
     if kind in ("type", "parenthesized_expression"):
         inner = node.named_children
-        return _annotation_name(inner[0]) if len(inner) == 1 else None
+        return _annotation_names(inner[0]) if len(inner) == 1 else None
+    if kind == "none":
+        return []
     if kind in ("identifier", "attribute"):
-        return _chain(node)
+        name = _chain(node)
+        return [name] if name else None
     if kind == "string":  # a forward reference: "Response", "Response | None"
         text = "".join(_text(part) for part in node.named_children if part.type == "string_content")
         options = [option.strip() for option in text.split("|")]
-        if len(options) == 2 and "None" in options:
-            text = options[0] if options[1] == "None" else options[1]
-        return text.strip() if _DOTTED.fullmatch(text.strip()) else None
-    if kind == "binary_operator":  # T | None
+        named = [option for option in options if option != "None"]
+        return named if all(_DOTTED.fullmatch(option) for option in named) else None
+    if kind == "binary_operator":  # A | B | None
         operator = node.child_by_field_name("operator")
+        if operator is None or _bytes(operator) != b"|":
+            return None
         sides = [node.child_by_field_name("left"), node.child_by_field_name("right")]
-        real = [side for side in sides if side is not None and side.type != "none"]
-        is_union = operator is not None and _bytes(operator) == b"|"
-        return _annotation_name(real[0]) if is_union and len(real) == 1 else None
-    if kind == "subscript":  # typing.Optional[T]
-        wrapper = node.child_by_field_name("value")
-        arguments = node.children_by_field_name("subscript")
-    elif kind == "generic_type":  # Optional[T]
-        named = node.named_children
-        wrapper = named[0] if named else None
-        arguments = named[1].named_children if len(named) > 1 else []
+        parts = [_annotation_names(side) if side is not None else None for side in sides]
+    elif kind in ("subscript", "generic_type"):  # typing.Optional[T], Union[A, B]
+        if kind == "subscript":
+            wrapper = node.child_by_field_name("value")
+            arguments = node.children_by_field_name("subscript")
+        else:
+            children = node.named_children
+            wrapper = children[0] if children else None
+            arguments = children[1].named_children if len(children) > 1 else []
+        wraps = _chain(wrapper) if wrapper is not None else None
+        allowed = {"Optional": 1, "Union": _MAX_ALTERNATIVES + 1}
+        most = allowed.get(wraps.rpartition(".")[2], 0) if wraps else 0
+        if not 1 <= len(arguments) <= most:
+            return None  # list[T], dict[K, V], Callable[...]: not an instance of T
+        parts = [_annotation_names(argument) for argument in arguments]
     else:
         return None
-    wraps = _chain(wrapper) if wrapper is not None else None
-    if wraps is None or wraps.rpartition(".")[2] != "Optional" or len(arguments) != 1:
-        return None  # list[T], dict[K, V], Callable[...]: not an instance of T
-    return _annotation_name(arguments[0])
+    if any(part is None for part in parts):
+        return None
+    return [name for part in parts if part for name in part]
 
 
 def _decorator_target(decorator: Node) -> str | None:
