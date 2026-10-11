@@ -170,6 +170,12 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
             found = _find_member(index, (path, owner), rest[0], include_own, _MAX_HOPS)
             if found is not None:
                 return found
+        if owner is not None and len(rest) > 1 and root != "super":
+            # `self.cookies.extract(...)`: what the class, or a base of it,
+            # says its `cookies` holds, as a property or by assigning it.
+            through = _through_attributes(index, [(path, owner)], rest)
+            if through is not None:
+                return through, "typed"
         return _guess_by_name(index, rest[-1])
 
     # A name is looked up in the enclosing functions before the module, as Python does.
@@ -205,8 +211,12 @@ def _resolve_typed(index: _Index, path: str, reference: Reference, parts: list[s
     """The method a call lands on, given what the variable it is called on holds."""
     names = parts[2:] if parts[0] in ("self", "cls") else parts[1:]
     owners = _instances(index, path, reference.scope, reference.receiver or "")
-    if not owners or not names:
-        return None
+    return _through_attributes(index, owners, names) if owners and names else None
+
+
+def _through_attributes(index: _Index, owners: Sequence[Node], names: Sequence[str]) -> Node | None:
+    """The method ``names`` ends in, starting from an instance of one of ``owners``."""
+    owners = list(owners)
     for name in names[:-1]:
         # `response.headers.get`: what does the `headers` of each class hold?
         owners = list(dict.fromkeys(held for owner in owners for held in _held(index, owner, name)))

@@ -254,12 +254,12 @@ infers types, finds for the same call
 | through imports, including re-exports | 1,042 | 11 | 99.0% |
 | `self.method` on the enclosing class | 102 | 0 | 100% |
 | on a base class | 28 | 0 | 100% |
-| through what a variable or an attribute holds | 579 | 0 | 100% |
-| by a unique name, a guess | 17 | 8 | 68.0% |
+| through what a variable or an attribute holds | 586 | 0 | 100% |
+| by a unique name, a guess | 12 | 8 | 60.0% |
 
-Overall the two agree on 2,034 of the 2,066 calls both resolve (98.5%). Of the
+Overall the two agree on 2,036 of the 2,068 calls both resolve (98.5%). Of the
 calls Jedi resolves to a definition in the repository, the resolver finds
-97.0%. How that number came about:
+97.1%. How that number came about:
 
 1. **35%** at first: names that reach a module through `from x import *` were
    not followed, and httpx builds its whole public interface that way.
@@ -276,22 +276,23 @@ calls Jedi resolves to a definition in the repository, the resolver finds
 4. **94.9%** with two things the chains of calls below turned out to need.
    What a class assigns to its own attributes is kept
    (`self.headers = Headers(...)`), so that `response.headers.get(...)` in
-   another file leads to `Headers.get`. And a variable may hold one of several
+   another file leads to `Headers.get`, and so does `self.headers.get(...)`
+   in a subclass that never assigns it. And a variable may hold one of several
    classes (`stream: SyncByteStream | AsyncByteStream`, or an attribute that
    different methods assign different things): a call on it then counts only
    if every one of those classes that has the method leads to the same place.
 
-5. **97.0%** by looking a name up in the enclosing functions before the
+5. **97.1%** by looking a name up in the enclosing functions before the
    module, as Python does. More than half of what was still missed was a
    function defined inside another one and called by name.
 
-None of the 579 links found through what a variable holds disagrees with
+None of the 586 links found through what a variable holds disagrees with
 Jedi, which is what the strictness in step 3 is for.
 
 What it shows about the guesses: most calls that used to be resolved by a
-unique name are now resolved properly, and of the 25 that are left a third
-are wrong. The page marks them, and they are the first thing to doubt in an
-impact report. Of the 30 calls still missed, half are on a variable assigned
+unique name are now resolved properly, and of the 20 that are left, 8 are
+wrong. The page marks them, and they are the first thing to doubt in an
+impact report. Of the 28 calls still missed, half are on a variable assigned
 from itself (`url = url.copy_with(...)`); most of the rest are on a loop
 variable or on a name bound by unpacking a tuple. Each needs the order of
 statements or the types inside a container, which this does not follow.

@@ -105,6 +105,13 @@ LIBRARY = {
             def last(self):
                 return self._last.json()
 
+            @property
+            def pool(self) -> Pool:
+                return self._pool
+
+            def warm(self):
+                return self.pool.get("warm")
+
             def close(self):
                 return None
 
@@ -196,7 +203,10 @@ USES = {
             reply.extras.get("a")
 
         class Late(Reply):
-            pass
+            def peek(self):
+                # Neither is assigned in this class: both come from `Reply`.
+                self.extras.get("a")
+                return self.stream.shut()
 
         def on_a_subclass(late: Late):
             late.extras.get("a")
@@ -335,6 +345,14 @@ def test_an_alias_among_the_alternatives_means_nothing_is_claimed() -> None:
     # exists once, so the call stays the guess by name it would have been.
     assert targets("use/attributes.py::an_alias_could_be_anything") == {
         "web/models.py::Reader.shut": "name"
+    }
+
+
+def test_an_attribute_of_self_may_be_a_property_or_come_from_a_base_class() -> None:
+    assert targets("web/client.py::Client.warm") == {"web/client.py::Pool.get": "typed"}
+    assert targets("use/attributes.py::Late.peek") == {
+        "web/models.py::Headers.get": "typed",
+        "web/models.py::Reader.shut": "typed",
     }
 
 
