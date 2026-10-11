@@ -29,6 +29,8 @@ class Snapshot:
     embedding_model: str
     updating_to: str | None = None
     """The commit an update that has not finished is moving the index to."""
+    analyzer: int = 0
+    """The version of the analyzer that wrote what is stored for its files."""
 
 
 @lru_cache
@@ -40,7 +42,7 @@ def find_snapshot(connection: Connection, repo: str) -> Snapshot | None:
     """The most recently indexed snapshot of ``repo``."""
     row = connection.execute(
         text(
-            "SELECT id, repo, commit_sha, embedding_model, updating_to FROM snapshots "
+            "SELECT id, repo, commit_sha, embedding_model, updating_to, analyzer FROM snapshots "
             "WHERE repo = :repo ORDER BY created_at DESC, id DESC LIMIT 1"
         ),
         {"repo": repo},
@@ -76,7 +78,9 @@ def repo_lock(engine: Engine, name: str, wait: bool = False) -> Iterator[None]:
             connection.commit()
 
 
-def begin_update(connection: Connection, repo: str, commit_sha: str, model: str) -> int:
+def begin_update(
+    connection: Connection, repo: str, commit_sha: str, model: str, analyzer: int
+) -> int:
     """Record that the index of ``repo`` is being moved to ``commit_sha``.
 
     The index is created on first use. The commit it is *at* stays as it was
@@ -85,13 +89,13 @@ def begin_update(connection: Connection, repo: str, commit_sha: str, model: str)
     return int(
         connection.execute(
             text(
-                "INSERT INTO snapshots (repo, commit_sha, embedding_model, updating_to) "
-                "VALUES (:repo, :commit, :model, :commit) "
+                "INSERT INTO snapshots (repo, commit_sha, embedding_model, updating_to, analyzer) "
+                "VALUES (:repo, :commit, :model, :commit, :analyzer) "
                 "ON CONFLICT (repo) DO UPDATE SET updating_to = EXCLUDED.updating_to, "
-                "embedding_model = EXCLUDED.embedding_model "
+                "embedding_model = EXCLUDED.embedding_model, analyzer = EXCLUDED.analyzer "
                 "RETURNING id"
             ),
-            {"repo": repo, "commit": commit_sha, "model": model},
+            {"repo": repo, "commit": commit_sha, "model": model, "analyzer": analyzer},
         ).scalar_one()
     )
 
@@ -161,8 +165,8 @@ def delete_paths(connection: Connection, snapshot_id: int, paths: Sequence[str] 
 def load_graph_inputs(connection: Connection, snapshot_id: int) -> dict[str, dict[str, list[Row]]]:
     """Per path, what graph resolution reads: symbols, imports, references, attributes."""
     queries = {
-        "symbols": "SELECT path, name, qualname, kind, start_line, end_line, signature, bases "
-        "FROM symbols WHERE snapshot_id = :snapshot ORDER BY path, start_line, id",
+        "symbols": "SELECT path, name, qualname, kind, start_line, end_line, signature, bases, "
+        "decorators FROM symbols WHERE snapshot_id = :snapshot ORDER BY path, start_line, id",
         "imports": "SELECT path, module, name, alias, level, line, scope "
         "FROM imports WHERE snapshot_id = :snapshot ORDER BY path, line",
         "refs": "SELECT path, name, kind, line, scope, receiver "

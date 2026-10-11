@@ -15,7 +15,9 @@ from qdrant_client import QdrantClient, models
 from sqlalchemy import Connection, text
 
 from codesearch import indexer, store
+from codesearch.analysis import ANALYZER_VERSION, analyze
 from codesearch.config import get_settings
+from codesearch.graph import FileFacts, resolve
 from codesearch.indexer import DENSE, SPARSE, IndexReport, index_repository
 from conftest import CountingEmbedder, RepoBuilder, require_services
 
@@ -52,7 +54,7 @@ class Sandbox:
         queries = {
             "files": "SELECT path, blob_sha, language, state FROM files",
             "symbols": "SELECT path, qualname, fullname, kind, start_line, end_line, signature, "
-            "docstring, bases FROM symbols",
+            "docstring, bases, decorators FROM symbols",
             "chunks": "SELECT path, start_line, end_line, kind, symbol, text FROM chunks",
             "imports": "SELECT path, module, name, alias, level, line, scope FROM imports",
             "refs": "SELECT path, name, kind, line, scope, receiver FROM refs",
@@ -211,6 +213,80 @@ def test_only_changed_files_are_processed(repo: RepoBuilder, sandbox: Sandbox) -
 
     again = sandbox.index(repo, commits[2], "steps")
     assert (again.analyzed, again.removed, again.chunks, again.embedded) == (0, 0, 0, 0)
+
+
+def test_the_stored_graph_is_the_one_the_files_themselves_give(
+    repo: RepoBuilder, sandbox: Sandbox
+) -> None:
+    # The graph is worked out from what the index stores for each file, not
+    # from the files. Anything the resolver reads and the index does not keep
+    # (here: that `jar` is a property) would quietly make the two differ.
+    files: dict[str, str | bytes | None] = {
+        "pkg/__init__.py": "",
+        "pkg/models.py": (
+            "class Jar:\n    def extract(self, reply):\n        return reply\n\n\n"
+            "class Tin:\n    def extract(self, reply):\n        return reply\n"
+        ),
+        "pkg/client.py": (
+            "from .models import Jar\n\n\n"
+            "class Client:\n"
+            "    def __init__(self, first: 'Jar | None' = None):\n"
+            "        self._jar = first if first is not None else Jar()\n\n"
+            "    @property\n"
+            "    def jar(self) -> Jar:\n"
+            "        return self._jar\n\n"
+            "    def send(self, reply):\n"
+            "        self.jar.extract(reply)\n"
+            "        kept, other = self._jar, reply\n"
+            "        kept.extract(other)\n"
+        ),
+    }
+    sandbox.index(repo, repo.commit(files), "graph")
+
+    facts = []
+    for path, content in files.items():
+        found = analyze(str(content).encode(), "python")
+        facts.append(
+            FileFacts(path, found.symbols, found.imports, found.references, found.attributes)
+        )
+    expected = sorted(
+        (*edge.source, *edge.target, edge.kind, edge.confidence, edge.line)
+        for edge in resolve(facts)
+    )
+    with sandbox.engine.connect() as connection:
+        snapshot = store.find_snapshot(connection, f"graph-{sandbox.tag}")
+        assert snapshot is not None
+        stored = sorted(
+            tuple(row)
+            for row in connection.execute(
+                text(
+                    "SELECT source_path, source_qualname, target_path, target_qualname, kind, "
+                    "confidence, line FROM edges WHERE snapshot_id = :snapshot"
+                ),
+                {"snapshot": snapshot.id},
+            )
+        )
+
+    through_a_property = ("pkg/client.py", "Client.send", "pkg/models.py", "Jar.extract")
+    assert (*through_a_property, "call", "typed", 13) in stored
+    assert (*through_a_property, "call", "typed", 15) in stored
+    assert stored == expected
+
+
+def test_an_index_written_by_another_analyzer_is_rebuilt(
+    repo: RepoBuilder, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = history(repo)
+    first = sandbox.index(repo, commits[0], "analyzer")
+    assert sandbox.index(repo, commits[0], "analyzer").analyzed == 0  # nothing changed
+
+    # What is stored is what the analyzer of its day made of each file. A newer
+    # one would read those rows with another meaning, so it starts again.
+    monkeypatch.setattr("codesearch.indexer.ANALYZER_VERSION", ANALYZER_VERSION + 1)
+    rebuilt = sandbox.index(repo, commits[0], "analyzer")
+    assert rebuilt.analyzed == first.analyzed == 4
+    assert rebuilt.embedded == 0  # the text of the chunks is the same: its vectors are kept
+    assert sandbox.index(repo, commits[0], "analyzer").analyzed == 0
 
 
 def test_an_edge_into_an_unchanged_file_follows_a_rename_elsewhere(

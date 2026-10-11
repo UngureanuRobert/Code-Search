@@ -121,16 +121,22 @@ class Reference:
     ``scope`` is the qualname of the definition the use appears in, or None
     at module level.
 
-    ``receiver`` is set for a call on a variable whose type can be read off
-    the code around it, and says, again as written, what that variable holds:
+    ``receiver`` is set for a method call where the code around it says what
+    the object it is called on holds, and describes that object, again as
+    written. For ``x.method()`` at a given place in a function:
 
-    - ``Request()``             a parameter or variable annotated ``Request``
-    - ``httpx.Client()``        ``client = httpx.Client(...)``
-    - ``httpx.Client(with)``    ``with httpx.Client(...) as client:``
-    - ``httpx.Client().get()``  ``response = client.get(...)``, with ``client`` as above
-    - ``Reader()|Writer()``     annotated ``Reader | Writer``, or assigned one of the two
+    - ``Request()``             ``x`` is a parameter or variable annotated ``Request``,
+                                or the call comes after ``assert isinstance(x, Request)``
+    - ``httpx.Client()``        ``x = httpx.Client(...)``
+    - ``httpx.Client(with)``    ``with httpx.Client(...) as x:``
+    - ``httpx.Client().get()``  ``x = client.get(...)``, with ``client`` as above
+    - ``encode()[1]``           ``headers, x = encode(...)``
+    - ``Reader()|Writer()``     annotated ``Reader | Writer``, or assigned one of the
+                                two on different branches
 
-    For ``self.attribute.method()`` it describes ``self.attribute``.
+    For ``request.url.join()`` it is ``Request().url``, and for
+    ``self.stream.close()`` it is ``self.stream``: an attribute of what comes
+    before it, unless something nearer the call says what the attribute holds.
     """
 
     name: str
@@ -177,10 +183,11 @@ class Attribute:
     """What an attribute of a class holds, as far as the class itself says.
 
     ``holds`` is written like the receiver of a reference: ``Headers()`` for
-    ``self.headers = Headers(...)`` or ``headers: Headers``. When the methods
-    of the class assign different things, all of them are listed, separated by
-    ``|``. Like a reference it is only a description; which classes it names is
-    worked out for a whole snapshot.
+    ``self.headers = Headers(...)`` or ``headers: Headers``, ``self.pool`` for
+    ``self.same = self.pool``. When the methods of the class assign different
+    things, all of them are listed, separated by ``|``. Like a reference it is
+    only a description; which classes it names is worked out for a whole
+    snapshot.
     """
 
     owner: str

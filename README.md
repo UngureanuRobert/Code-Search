@@ -254,12 +254,12 @@ infers types, finds for the same call
 | through imports, including re-exports | 1,042 | 11 | 99.0% |
 | `self.method` on the enclosing class | 102 | 0 | 100% |
 | on a base class | 28 | 0 | 100% |
-| through what a variable or an attribute holds | 586 | 0 | 100% |
-| by a unique name, a guess | 12 | 8 | 60.0% |
+| through what a variable or an attribute holds | 614 | 0 | 100% |
+| by a unique name, a guess | 4 | 8 | 33.3% |
 
-Overall the two agree on 2,036 of the 2,068 calls both resolve (98.5%). Of the
+Overall the two agree on 2,056 of the 2,088 calls both resolve (98.5%). Of the
 calls Jedi resolves to a definition in the repository, the resolver finds
-97.1%. How that number came about:
+98.1%. How that number came about:
 
 1. **35%** at first: names that reach a module through `from x import *` were
    not followed, and httpx builds its whole public interface that way.
@@ -270,9 +270,9 @@ calls Jedi resolves to a definition in the repository, the resolver finds
    annotation (`request: Request`), the call that made it
    (`client = httpx.Client()`, `with httpx.Client() as client`), or the return
    annotation of that call (`response = client.get(url)`). This is no type
-   checker. The order of statements is not followed, so a name counts only if
-   everything that binds it says what it binds: one assignment that says
-   nothing and the name is unknown.
+   checker. At this step the order of statements was not followed, so a name
+   counted only if everything that binds it says what it binds: one
+   assignment that says nothing and the name was unknown.
 4. **94.9%** with two things the chains of calls below turned out to need.
    What a class assigns to its own attributes is kept
    (`self.headers = Headers(...)`), so that `response.headers.get(...)` in
@@ -285,50 +285,82 @@ calls Jedi resolves to a definition in the repository, the resolver finds
 5. **97.1%** by looking a name up in the enclosing functions before the
    module, as Python does. More than half of what was still missed was a
    function defined inside another one and called by name.
+6. **98.1%** by following the order of statements, as far as their layout
+   shows it. A name holds what was bound to it last before the call: in
+   `url = URL(url)` followed by `url = url.copy_with(...)`, the second line
+   calls `URL.copy_with`, whatever the parameter `url` was annotated as. A
+   binding under an `if` or inside a loop may not have happened, so it adds an
+   alternative instead of replacing what was there, and in a loop what is
+   bound further down comes round again. On the same footing:
+   `headers, stream = encode_request(...)` gives `stream` the second item of
+   the tuple that function declares; `a if test else b` gives one of the two;
+   `assert isinstance(x, T)`, `if isinstance(x, T):` and
+   `if not isinstance(x, T): raise` say what `x` holds from there on, for a
+   name or for an attribute such as `request.stream`. An attribute a class
+   assigns in terms of itself (`self.url = self.url.copy_with(...)`) holds
+   what its other assignments say.
 
-None of the 586 links found through what a variable holds disagrees with
-Jedi, which is what the strictness in step 3 is for.
+None of the 614 links found through what a variable holds disagrees with
+Jedi, which is what the strictness is for: if one of the bindings that may be
+in force says nothing, the name is unknown there. For one call Jedi names
+three definitions, because the object may be of three classes; naming one of
+them counts as agreeing.
 
-What it shows about the guesses: most calls that used to be resolved by a
-unique name are now resolved properly, and of the 20 that are left, 8 are
+What it shows about the guesses: nearly all calls that used to be resolved by
+a unique name are now resolved properly, and of the 12 that are left, 8 are
 wrong. The page marks them, and they are the first thing to doubt in an
-impact report. Of the 28 calls still missed, half are on a variable assigned
-from itself (`url = url.copy_with(...)`); most of the rest are on a loop
-variable or on a name bound by unpacking a tuple. Each needs the order of
-statements or the types inside a container, which this does not follow.
+impact report. Of the 8 calls still missed, 6 are on a loop variable
+(`for child in self.children: child.decode(...)`), which takes the types
+inside a container; the rest are in tests, on a fixture that nothing annotates
+or four calls deep, further than a description is followed.
+
+An index stores what the analyzer made of each file, and reads it back for
+the files that did not change. It also records which version of the analyzer
+wrote it: an index written by another version is rebuilt on its next update
+rather than read with a meaning it was not written with.
 
 ### Following calls
 
 Some questions cannot be answered by finding text that resembles them. "How
 does a call to `Client.get` end up in `HTTPTransport.handle_request`?" needs
-the functions in between, which the question does not name. When a question
-names two definitions that calls lead between, the code along those calls is
-put first among the sources its answer is written from, each function at the
-piece where it makes the next call, and the model is told that these sources
-are a chain. The page marks them.
+the functions in between, which the question does not name. "What happens
+when `Client.send` is called?" needs the functions it calls. So before an
+answer is written, the call graph is asked:
 
-Measured on 60 such questions ([questions](benchmarks/httpx-chains.toml),
+- when a question names two definitions that calls lead between, the code
+  along those calls is put first among the sources, each function at the
+  piece where it makes the next call;
+- when it names one function, that function comes first and what it calls
+  comes after it, in the order of the calls.
+
+The model is told which sources came from the graph and how they are laid
+out, and the page marks them.
+
+Measured on 90 such questions ([questions](benchmarks/httpx-chains.toml),
 [report](benchmarks/results/httpx-chains.md)), with the 8 sources an answer
 gets. Which function calls which was decided by Jedi, not by this project's
 graph, so the graph is measured against paths it did not produce:
 
-| Sources from | Whole chain | One function between | Two between |
-|---|---:|---:|---:|
-| search alone | 51.7% | 75.0% | 5.0% |
-| search, then the calls | 93.3% | 92.5% | 95.0% |
+| Sources from | Everything needed is there | One function between | Two between | What a function calls |
+|---|---:|---:|---:|---:|
+| search alone | 34.4% | 75.0% | 5.0% | 0.0% |
+| search, then the calls | 97.8% | 100% | 100% | 93.3% |
 
-- Following the calls took 50 ms a question. No model is involved, so an
-  answer costs what it did: one call, eight sources.
-- The four chains still broken all end in a call the graph does not resolve,
-  a method of an attribute whose type nothing declares (`self.stream.close()`,
-  `response.headers.get(...)`).
+- Following the calls takes 4 seconds for the 90 questions together. No model
+  is involved, so an answer costs what it did: one call, eight sources.
+- All 60 chains between two functions are whole. Before the order of
+  statements was followed (step 6 above) it was 58 of 60, and the two missed
+  both ended in `self.stream.close()`: `stream` gets its value from
+  `headers, stream = encode_request(...)`, and only the order of the
+  statements says that this is what `self.stream = stream` then assigns.
+- The two questions left are about functions that call seven and eight
+  others. The graph has every one of them; five fit beside the function itself
+  and the two search results that are always kept.
 - A guess by name is never followed. A chain built on one would present the
   guess as how the code runs.
-- This measures the sources, not the answers. Whether the model then explains
-  the chain correctly was not measured: that takes 60 paid answers, about $1.50.
-- The questions come from a template and name both ends exactly. A question in
-  looser words ("what happens when I call get?") names one end at most and is
-  answered as before.
+- The questions come from templates and name their functions exactly. A
+  question that names none ("what happens when I make a request?") is answered
+  from search alone, as before.
 
 ### Incremental indexing
 

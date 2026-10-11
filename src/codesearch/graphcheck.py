@@ -4,6 +4,9 @@ The graph resolver here works from names, imports and class structure. Jedi
 infers types, so it can say what ``obj.method()`` calls where the resolver can
 only guess. Neither is ground truth, but where both give an answer they should
 agree, and where Jedi resolves a call the resolver should not be silent.
+
+For some calls Jedi names several definitions, because the object may be one
+of several classes. Naming one of those counts as agreeing.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from codesearch.domain import ReferenceKind
 from codesearch.graph import FileFacts, module_of, resolve_references
 
 _UNRESOLVED = "(unresolved)"
+_OUTSIDE = "(outside)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,17 +70,19 @@ def check_against_jedi(
             continue  # the name and its parenthesis are on different lines
         if path not in scripts:
             scripts[path] = jedi.Script(sources[path], path=str(root / path), project=project)
-        expected = _jedi_target(root, scripts[path], reference.line, match.start())
+        expected = _jedi_targets(root, scripts[path], reference.line, match.start())
 
         if found is None:
-            missed += expected not in (None, "(outside)")
+            missed += bool(expected) and expected != [_OUTSIDE]
             continue
         (target_path, qualname), confidence = found
         ours = f"{module_of(target_path)}.{qualname}"
         counts = by_confidence.setdefault(confidence, Counter())
-        if expected is None:
+        if not expected:
             counts["unchecked"] += 1  # Jedi could not resolve it either way
-        elif expected in (ours, f"{ours}.__init__") or ours == f"{expected}.__init__":
+        elif any(
+            name in (ours, f"{ours}.__init__") or ours == f"{name}.__init__" for name in expected
+        ):
             counts["agree"] += 1
         else:
             counts["disagree"] += 1
@@ -84,19 +90,32 @@ def check_against_jedi(
 
 
 def _jedi_target(root: Path, script: object, line: int, column: int) -> str | None:
-    """Full name of the definition Jedi finds, "(outside)" if it is not in the repository."""
+    """Full name of the definition Jedi finds, "(outside)" if it is not in the repository.
+
+    The first one, in the order of their names, where Jedi finds several.
+    """
+    found = _jedi_targets(root, script, line, column)
+    return found[0] if found else None
+
+
+def _jedi_targets(root: Path, script: object, line: int, column: int) -> list[str]:
+    """Full names of the definitions Jedi finds in the repository, sorted.
+
+    ``["(outside)"]`` if all it finds is elsewhere; nothing if it finds nothing.
+    """
     try:
         names = script.goto(line, column, follow_imports=True)  # type: ignore[attr-defined]
     except Exception:
-        return None  # Jedi gives up on some constructs; that is "could not check", not a miss
+        return []  # Jedi gives up on some constructs; that is "could not check", not a miss
+    found: set[str] = set()
     outside = False
     for name in names:
         module_path = name.module_path
         inside = module_path is not None and root in Path(module_path).parents
         if inside and name.type in ("function", "class") and name.full_name:
-            return str(name.full_name)
+            found.add(str(name.full_name))
         outside = outside or not inside
-    return "(outside)" if outside else None
+    return sorted(found) or ([_OUTSIDE] if outside else [])
 
 
 def render_graph_check(title: str, check: GraphCheck) -> str:

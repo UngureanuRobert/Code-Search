@@ -15,7 +15,7 @@ from codesearch.domain import FileAnalysis
 from codesearch.languages import MARKDOWN, get_language
 from codesearch.text import LineIndex
 
-ANALYZER_VERSION = 4
+ANALYZER_VERSION = 5
 """Bump whenever extraction or chunking changes what it produces.
 
 The result of ``analyze`` depends only on its arguments, so it can be cached

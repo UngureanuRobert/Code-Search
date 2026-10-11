@@ -91,43 +91,158 @@ def test_with_and_await_are_seen_through() -> None:
     assert found["reply.json"] == "httpx.AsyncClient(with).get()"
 
 
-def test_a_name_bound_in_more_than_one_way_holds_nothing_known() -> None:
+def test_a_name_holds_what_was_bound_to_it_last_before_the_call() -> None:
     assert receivers(
         """
         def run(client, url: URL, things):
-            client = httpx.Client()   # also a parameter without an annotation
             client.get(url)
-            url = url.copy_with(path="/")   # an annotation and an assignment disagree
+            client = httpx.Client()
+            client.get("again")
+            url = url.copy_with(path="/")
             url.join("x")
             reply = make()
-            reply = None
             reply.read()
-            for item in things:
-                item.run()
-            first, second = pair()
-            first.go()
+            reply = None
+            reply.close()
             total = Counter()
             total += 1
             total.most_common()
+        """
+    ) == {
+        "client.get": "httpx.Client()",  # the second one; the first is listed under the same name
+        "httpx.Client": None,
+        "url.copy_with": "URL()",  # the right-hand side is read before `url` is bound again
+        "url.join": "URL().copy_with()",
+        "make": None,
+        "reply.read": "make()",
+        "reply.close": None,
+        "Counter": None,
+        "total.most_common": None,
+    }
+
+
+def test_a_binding_that_says_nothing_leaves_the_name_unknown() -> None:
+    assert receivers(
+        """
+        def run(client, things, pair):
+            client.get("x")
+            for item in things:
+                item.run()
+            first, second = pair
+            first.go()
             try:
                 pass
             except Failure as error:
                 error.explain()
         """
     ) == {
-        "httpx.Client": None,
         "client.get": None,
-        "url.copy_with": None,
-        "url.join": None,
-        "make": None,
-        "reply.read": None,
         "item.run": None,
-        "pair": None,
         "first.go": None,
-        "Counter": None,
-        "total.most_common": None,
         "error.explain": None,
     }
+
+
+def test_a_binding_under_an_if_or_in_a_loop_adds_an_alternative() -> None:
+    found = receivers(
+        """
+        def run(fast, things, stream: Reader):
+            if fast:
+                stream = Writer()
+            stream.close()
+            node = Start()
+            for thing in things:
+                node.visit(thing)
+                node = Later()
+            other = Start()
+            while things:
+                other = Later()
+                other.go()
+        """
+    )
+
+    assert found["stream.close"] == "Reader()|Writer()"  # the `if` may not have been taken
+    assert found["node.visit"] == "Later()|Start()"  # `Later()` from the round before
+    assert found["other.go"] == "Later()"  # bound just above, every time round
+
+
+def test_names_bound_together_and_one_of_two_values() -> None:
+    found = receivers(
+        """
+        def run(fast, other: Other):
+            headers, stream = encode(fast)
+            stream.close()
+            left, right = Reader(), other
+            left.pull()
+            right.go()
+            client = Quick() if fast else self.careful
+            client.get("x")
+            same = client
+            same.get("y")
+            if (match := PATTERN.search(fast)):
+                match.group(0)
+        """
+    )
+
+    assert found["stream.close"] == "encode()[1]"  # the second item of what `encode` returns
+    assert found["left.pull"] == "Reader()"
+    assert found["right.go"] == "Other()"
+    assert found["client.get"] == "Quick()|self.careful"
+    assert found["same.get"] == "Quick()|self.careful"
+    assert found["match.group"] == "PATTERN.search()"
+
+
+def test_an_isinstance_test_says_what_a_name_or_an_attribute_holds() -> None:
+    found = receivers(
+        """
+        def run(thing, other, request: Request, kind):
+            assert isinstance(request.stream, AsyncStream), "not async"
+            request.stream.aclose()
+            if isinstance(thing, (Reader, Writer)):
+                thing.pull()
+            elif isinstance(thing, Detached):
+                thing.shut()
+            thing.sync()
+            if not isinstance(other, Reader):
+                return None
+            other.shut()
+            request = make()
+            request.stream.read()
+            if not isinstance(kind, Reader):
+                log("no reader")
+            kind.pull()
+        """
+    )
+
+    assert found["request.stream.aclose"] == "AsyncStream()"
+    assert found["thing.pull"] == "Reader()|Writer()"
+    assert found["thing.shut"] == "Detached()"
+    assert found["thing.sync"] is None  # past the `if`, it may be anything again
+    assert found["other.shut"] == "Reader()"  # anything else has returned by now
+    # `request` was replaced, so what the assert said of its stream no longer holds.
+    assert found["request.stream.read"] == "make().stream"
+    assert found["kind.pull"] is None  # that `if` does not leave
+
+
+def test_a_comprehension_and_a_lambda_have_names_of_their_own() -> None:
+    found = receivers(
+        """
+        def run(stream: Reader, streams, client: Client):
+            [stream.shut() for stream in streams]
+            later = lambda stream: stream.sync()
+            first = [client.get(name) for name in streams]
+            stream.pull()
+            client = None
+            return lambda: client.close()
+        """
+    )
+
+    assert found["stream.shut"] is None
+    assert found["stream.sync"] is None
+    assert found["client.get"] == "Client()"
+    assert found["stream.pull"] == "Reader()"
+    # A lambda runs when it is called: by then `client` may be either.
+    assert found["client.close"] is None
 
 
 def test_a_name_that_may_hold_one_of_several_classes_lists_them() -> None:
@@ -223,47 +338,73 @@ def test_module_level_variables_count_too() -> None:
     assert found["client.get"] == "httpx.Client()"
 
 
-def test_what_an_attribute_holds_is_read_from_all_methods_of_the_class() -> None:
+def test_a_call_on_an_attribute_is_described_as_that_attribute() -> None:
     found = receivers(
         """
         class Service:
-            headers: Headers
-            cache: Cache
-
-            def __init__(self, stream: ByteStream, flag=False):
+            def __init__(self, stream: ByteStream):
                 self._stream = stream
-                self._transport = self._pick_transport(flag)
                 self._pool = Pool(size=4)
-                self.cache = build_cache()
-                self.mixed = First()
-                self.loose = flag
 
-            def reset(self):
-                self.mixed = Second()
-
-            def run(self):
+            def run(self, request: Request):
                 self._stream.close()
-                self._transport.close()
                 self._pool.release()
-                self.headers.get("a")
-                self.cache.clear()
-                self.mixed.go()
-                self.loose.go()
                 self.unknown.go()
                 self.plain()
+                request.url.host.lower()
+                self._pool = Other()
+                self._pool.release_all()
         """
     )
 
-    assert found["self._stream.close"] == "ByteStream()"  # what the parameter was annotated as
-    assert found["self._transport.close"] == "self._pick_transport()"
-    assert found["self._pool.release"] == "Pool()"
-    assert found["self.headers.get"] == "Headers()"
-    assert found["self.cache.clear"] == "Cache()"  # declared on the class: that wins
-    # Two methods assign two different things: it holds one of them.
-    assert found["self.mixed.go"] == "First()|Second()"
-    assert found["self.loose.go"] is None
-    assert found["self.unknown.go"] is None
+    # What the class says its attributes hold is worked out for the whole
+    # repository: a base class or a property may be what says it.
+    assert found["self._stream.close"] == "self._stream"
+    assert found["self._pool.release"] == "self._pool"
+    assert found["self.unknown.go"] == "self.unknown"
     assert found["self.plain"] is None  # a method of the class itself: nothing to describe
+    assert found["request.url.host.lower"] == "Request().url.host"
+    assert found["self._pool.release_all"] == "Other()"  # assigned just above
+
+
+def test_what_an_attribute_holds_is_read_from_all_methods_of_the_class() -> None:
+    result = analyze(
+        dedent(
+            """
+            class Service:
+                headers: Headers
+                cache: Cache
+
+                def __init__(self, stream: ByteStream, flag=False):
+                    self._stream = stream
+                    self._transport = self._pick_transport(flag)
+                    self._pool = Pool(size=4)
+                    self.cache = build_cache()
+                    self.mixed = First()
+                    self.loose = flag
+                    self.url = URL(flag) if flag else URL()
+                    first, self.odd = pair()
+
+                def reset(self):
+                    self.mixed = Second()
+                    self.same = self._pool
+            """
+        )
+        .lstrip("\n")
+        .encode(),
+        "python",
+    )
+
+    assert {a.name: a.holds for a in result.attributes} == {
+        "_stream": "ByteStream()",  # what the parameter was annotated as
+        "_transport": "self._pick_transport()",
+        "_pool": "Pool()",
+        "headers": "Headers()",
+        "cache": "Cache()",  # declared on the class: that wins over what is assigned
+        "mixed": "First()|Second()",  # two methods assign two things: it holds one of them
+        "url": "URL()",
+        "same": "self._pool",
+    }  # nothing describes what `loose` and `odd` are given
 
 
 def test_what_each_class_says_about_its_attributes_is_kept_for_other_files() -> None:

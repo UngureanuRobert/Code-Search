@@ -13,9 +13,10 @@ carries a confidence:
 - ``self``       ``self.method`` where the enclosing class defines ``method``
 - ``inherited``  found on a base class of the enclosing class
 - ``typed``      a method of the class a variable or attribute holds, where an
-                 annotation or the call that created it says which class that is.
-                 Where it may hold one of several classes, the call counts only
-                 if all of those that have the method lead to the same one
+                 annotation, the call that created it or an ``isinstance`` test
+                 says which class that is. Where it may hold one of several
+                 classes, the call counts only if all of those that have the
+                 method lead to the same one
 - ``name``       a guess: the only definition in the repository with that name
 
 Anything else is left unresolved rather than guessed.
@@ -40,8 +41,8 @@ from codesearch.domain import (
 from codesearch.languages import is_test_path
 
 _MAX_HOPS = 6  # re-export chains and class hierarchies longer than this are not followed
-# The steps of a receiver after its first name: `()`, `(with)` or `.attribute`.
-_STEP = re.compile(r"\((with)?\)|\.([A-Za-z_][A-Za-z0-9_]*)")
+# The steps of a receiver after its first name: `()`, `(with)`, `.attribute` or `[2]`.
+_STEP = re.compile(r"\((with)?\)|\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]")
 _DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _GENERIC = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?([A-Za-z_][A-Za-z0-9_]*)\[(.+)\]")
 # Return annotations of functions used in a `with`: the value bound is the one inside.
@@ -110,6 +111,11 @@ class _Index:
     by_name: dict[str, list[Node]] = field(default_factory=lambda: defaultdict(list))
     # class -> attribute name -> what it holds, written like a receiver
     attributes: dict[Node, dict[str, str]] = field(default_factory=dict)
+    # (class, attribute) -> the classes it holds: worked out, being worked out,
+    # and those among the latter that turned out to be said in terms of themselves
+    held: dict[tuple[Node, str], list[Node] | None] = field(default_factory=dict)
+    holding: dict[tuple[Node, str], list[Node]] = field(default_factory=dict)
+    circular: set[tuple[Node, str]] = field(default_factory=set)
 
     def has(self, path: str, qualname: str) -> bool:
         return qualname in self.symbols.get(path, {})
@@ -159,7 +165,7 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
 
     if reference.receiver is not None:
         # A local variable hides whatever else has its name, so this comes first.
-        typed = _resolve_typed(index, path, reference, parts)
+        typed = _resolve_typed(index, path, reference)
         if typed is not None:
             return typed, "typed"
 
@@ -170,12 +176,6 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
             found = _find_member(index, (path, owner), rest[0], include_own, _MAX_HOPS)
             if found is not None:
                 return found
-        if owner is not None and len(rest) > 1 and root != "super":
-            # `self.cookies.extract(...)`: what the class, or a base of it,
-            # says its `cookies` holds, as a property or by assigning it.
-            through = _through_attributes(index, [(path, owner)], rest)
-            if through is not None:
-                return through, "typed"
         return _guess_by_name(index, rest[-1])
 
     # A name is looked up in the enclosing functions before the module, as Python does.
@@ -207,89 +207,174 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
     return _guess_by_name(index, rest[-1]) if rest else None
 
 
-def _resolve_typed(index: _Index, path: str, reference: Reference, parts: list[str]) -> Node | None:
-    """The method a call lands on, given what the variable it is called on holds."""
-    names = parts[2:] if parts[0] in ("self", "cls") else parts[1:]
+def _resolve_typed(index: _Index, path: str, reference: Reference) -> Node | None:
+    """The method a call lands on, given what the object it is called on holds."""
     owners = _instances(index, path, reference.scope, reference.receiver or "")
-    return _through_attributes(index, owners, names) if owners and names else None
+    return _member(index, owners, reference.name.rpartition(".")[2]) if owners else None
 
 
-def _through_attributes(index: _Index, owners: Sequence[Node], names: Sequence[str]) -> Node | None:
-    """The method ``names`` ends in, starting from an instance of one of ``owners``."""
-    owners = list(owners)
-    for name in names[:-1]:
-        # `response.headers.get`: what does the `headers` of each class hold?
-        owners = list(dict.fromkeys(held for owner in owners for held in _held(index, owner, name)))
-        if not owners:
-            return None
-    # The variable holds one of `owners`. Those without the method cannot be
-    # what it holds at this call; the others have to agree on where it leads.
-    found = [_find_member(index, owner, names[-1], True, _MAX_HOPS) for owner in owners]
+def _member(index: _Index, owners: Sequence[Node], name: str) -> Node | None:
+    """The method called ``name`` of an instance of one of ``owners``.
+
+    Those without the method cannot be what the object is at this call; the
+    others have to agree on where it leads.
+    """
+    found = [_find_member(index, owner, name, True, _MAX_HOPS) for owner in owners]
     targets = {member[0] for member in found if member is not None}
     return targets.pop() if len(targets) == 1 else None
-
-
-def _held(index: _Index, owner: Node, name: str) -> list[Node]:
-    """The classes an attribute of a class holds: a property's return type, or what is assigned."""
-    member = _find_member(index, owner, name, True, _MAX_HOPS)
-    if member is not None:
-        declared = _declared_class(index, member[0], False)
-        return [declared] if declared is not None else []
-    for holder in _lineage(index, owner, _MAX_HOPS):
-        holds = index.attributes.get(holder, {}).get(name)
-        if holds is not None:
-            # Names in it are those of the class's own file; `self` is the class.
-            return _instances(index, holder[0], holder[1], holds)
-    return []
 
 
 def _instances(index: _Index, path: str, scope: str | None, receiver: str) -> list[Node]:
     """The classes a receiver such as ``Reader()|Writer()`` may be an instance of.
 
     An alternative that names nothing in the repository, a builtin or a class
-    of a dependency, is left out: no call on it can land here. One that names
-    something here which is not a class, an alias or a type variable, could
-    mean anything, and then nothing is claimed at all.
+    of a dependency, is left out: no call on it can land here. One that cannot
+    be worked out could be anything, and then nothing is claimed at all.
     """
     classes: dict[Node, None] = {}
     for alternative in receiver.split("|"):
-        head = alternative.partition("(")[0]
-        named = _resolve_reference(index, path, Reference(head, ReferenceKind.CALL, 0, scope))
-        if named is None:
-            continue
-        found = _instance(index, path, scope, alternative)
+        found = _alternative(index, path, scope, alternative)
         if found is None:
             return []
-        classes[found] = None
+        classes.update(dict.fromkeys(found))
     return list(classes)
 
 
-def _instance(index: _Index, path: str, scope: str | None, receiver: str) -> Node | None:
-    """The class that a receiver such as ``httpx.Client().get()`` is an instance of."""
-    head, bracket, rest = receiver.partition("(")
-    steps = _STEP.findall(bracket + rest)
-    if not bracket or "".join(_spelled(step) for step in steps) != bracket + rest:
+def _alternative(index: _Index, path: str, scope: str | None, text: str) -> list[Node] | None:
+    """The classes that ``httpx.Client().get()`` or ``self.pool`` is an instance of.
+
+    None if that cannot be worked out; nothing if it is known not to be an
+    instance of anything defined in the repository.
+    """
+    head = _DOTTED.match(text)
+    steps = _STEP.findall(text[head.end() :]) if head is not None else []
+    if head is None or "".join(_spelled(step) for step in steps) != text[head.end() :]:
         return None
-    target = _exactly(index, path, scope, head)
-    holds: Node | None = None  # the class, once something has been called
-    for in_with, attribute in steps:
+    names = head.group().split(".")
+    held: list[Node] | None = None  # the classes it is an instance of, once something is
+    target: Node | None = None  # what is about to be called
+    if names[0] in ("self", "cls"):
+        owner = _enclosing_class(index, path, scope)
+        if owner is None:
+            return None
+        held = [(path, owner)]
+        if names == ["cls"] and steps[:1] == [("", "", "")]:
+            steps = steps[1:]  # cls(...): an instance of the class
+        steps = [("", name, "") for name in names[1:]] + steps
+    else:
+        reference = Reference(head.group(), ReferenceKind.CALL, 0, scope)
+        if _resolve_reference(index, path, reference) is None:
+            return []
+        target = _exactly(index, path, scope, head.group())
         if target is None:
             return None
-        if attribute:
-            member = _find_member(index, holds, attribute, True, _MAX_HOPS) if holds else None
-            target, holds = (member[0] if member is not None else None), None
-        elif holds is None:
-            holds = _result(index, target, bool(in_with))
-            if holds is None:
-                return None
+
+    attribute = ""  # read off `held`, and neither called nor read further yet
+    position = 0
+    while position < len(steps):
+        if held is not None and not held:
+            return []
+        in_with, name, item = steps[position]
+        position += 1
+        if name:
+            if held is None:
+                return None  # an attribute of something that was not called
+            if attribute:
+                held = _read(index, held, attribute)
+            attribute = name
+        elif item:
+            return None  # an item of something other than what a call returns
+        elif attribute == "__class__" and held is not None:
+            attribute = ""  # x.__class__(...): another instance of the same class
         else:
-            return None  # the result of a call, called again
-    return holds
+            wanted: int | None = None
+            if position < len(steps) and steps[position][2]:
+                wanted = int(steps[position][2])
+                position += 1
+            if attribute and held is not None:
+                target, attribute = _member(index, held, attribute), ""
+            if target is None:
+                return None  # no such method, or the result of a call called again
+            held, target = _results(index, target, bool(in_with), wanted), None
+        if held is None and target is None:
+            return None
+    if target is not None:
+        return None  # named but not called: a class or a function, not an instance
+    return _read(index, held, attribute) if attribute and held else held
 
 
-def _spelled(step: tuple[str, str]) -> str:
-    in_with, attribute = step
-    return f".{attribute}" if attribute else f"({in_with})"
+def _spelled(step: tuple[str, str, str]) -> str:
+    in_with, attribute, item = step
+    if attribute:
+        return f".{attribute}"
+    return f"[{item}]" if item else f"({in_with})"
+
+
+def _read(index: _Index, owners: Sequence[Node], name: str) -> list[Node] | None:
+    """The classes the attribute ``name`` of an instance of one of ``owners`` holds."""
+    found: dict[Node, None] = {}
+    for owner in owners:
+        held = _held(index, owner, name)
+        if held is None:
+            return None
+        found.update(dict.fromkeys(held))
+    return list(found)
+
+
+def _held(index: _Index, owner: Node, name: str) -> list[Node] | None:
+    """The classes an attribute of a class holds; None if the class does not say.
+
+    A class may say what an attribute holds in terms of the attribute itself
+    (``self.url = self.url.copy_with(...)``). So the answer is built up: what
+    the other assignments say first, then what follows from that, until
+    nothing is added.
+    """
+    key = (owner, name)
+    if key in index.held:
+        return index.held[key]
+    if key in index.holding:
+        index.circular.add(key)
+        return index.holding[key]  # asked for while being worked out: what is known so far
+    outermost = not index.holding
+    index.holding[key] = []
+    try:
+        found = _held_now(index, owner, name)
+        for _ in range(_MAX_HOPS):
+            settled = key not in index.circular or set(found or ()) == set(index.holding[key])
+            if found is None or settled:
+                break
+            index.holding[key] = found
+            found = _held_now(index, owner, name)
+        else:
+            found = None  # still growing: not something to state as a fact
+    finally:
+        del index.holding[key]
+        index.circular.discard(key)
+    if outermost:
+        index.held[key] = found
+    return found
+
+
+def _held_now(index: _Index, owner: Node, name: str) -> list[Node] | None:
+    member = _find_member(index, owner, name, True, _MAX_HOPS)
+    symbol = index.symbols[member[0][0]][member[0][1]] if member is not None else None
+    if symbol is not None and any(
+        decorator.partition("(")[0].endswith("property") for decorator in symbol.decorators
+    ):
+        return _annotation_classes(index, member[0], False, None) if member is not None else None
+    for holder in _lineage(index, owner, _MAX_HOPS):
+        holds = index.attributes.get(holder, {}).get(name)
+        if holds is None:
+            continue
+        found: dict[Node, None] = {}
+        for alternative in holds.split("|"):
+            # Names in it are those of the class's own file; `self` is the class.
+            classes = _alternative(index, holder[0], holder[1], alternative)
+            if classes is None:
+                return None
+            found.update(dict.fromkeys(classes))
+        return list(found)
+    return None
 
 
 def _exactly(index: _Index, path: str, scope: str | None, name: str) -> Node | None:
@@ -308,70 +393,112 @@ def _exactly(index: _Index, path: str, scope: str | None, name: str) -> Node | N
     return target if whole else None
 
 
-def _result(index: _Index, target: Node, in_with: bool) -> Node | None:
-    """The class of what calling ``target`` gives: the class itself, or what a function declares."""
+def _results(index: _Index, target: Node, in_with: bool, item: int | None) -> list[Node] | None:
+    """The classes of what calling ``target`` gives: the class itself, or what a function declares.
+
+    With ``item``, the classes of that item of the tuple it returns.
+    """
     symbol = index.symbols.get(target[0], {}).get(target[1])
     if symbol is None or symbol.kind is SymbolKind.VARIABLE:
         return None
     if symbol.kind is not SymbolKind.CLASS:
-        return _declared_class(index, target, in_with)
+        return _annotation_classes(index, target, in_with, item)
+    if item is not None:
+        return None
     if in_with:
         # `with Thing() as x` binds what `__enter__` returns: by convention the
         # object itself, unless the method declares another class.
         for name in ("__enter__", "__aenter__"):
             enter = _find_member(index, target, name, True, _MAX_HOPS)
-            declared = _declared_class(index, enter[0], False) if enter is not None else None
-            if declared is not None:
+            declared = _annotation_classes(index, enter[0], False, None) if enter else None
+            if declared:
                 return declared
-    return target
+    return [target]
 
 
-def _declared_class(index: _Index, function: Node, in_with: bool) -> Node | None:
-    """The class a function's return annotation names, if it names exactly one."""
+def _annotation_classes(
+    index: _Index, function: Node, in_with: bool, item: int | None
+) -> list[Node] | None:
+    """The classes a function's return annotation names; None if it does not name classes.
+
+    A class that is not defined in the repository is left out: nothing called
+    on an instance of it can land here.
+    """
     symbol = index.symbols.get(function[0], {}).get(function[1])
     if symbol is None or symbol.kind in (SymbolKind.CLASS, SymbolKind.VARIABLE):
         return None
     _, arrow, annotation = symbol.signature.rpartition("->")
-    name = _plain_type(annotation, in_with) if arrow else None
-    target = _exactly(index, function[0], function[1], name) if name else None
-    if target is None:
+    names = _type_names(annotation, in_with, item) if arrow else None
+    if names is None:
         return None
-    found = index.symbols.get(target[0], {}).get(target[1])
-    return target if found is not None and found.kind is SymbolKind.CLASS else None
+    found: dict[Node, None] = {}
+    for name in names:
+        reference = Reference(name, ReferenceKind.CALL, 0, function[1])
+        if _resolve_reference(index, function[0], reference) is None:
+            continue
+        target = _exactly(index, function[0], function[1], name)
+        named = index.symbols.get(target[0], {}).get(target[1]) if target is not None else None
+        if target is None or named is None or named.kind is not SymbolKind.CLASS:
+            return None  # an alias or a type variable: it could mean anything
+        found[target] = None
+    return list(found)
 
 
-def _plain_type(annotation: str, in_with: bool) -> str | None:
-    """The one class name in an annotation, or None if it does not name exactly one.
+def _type_names(annotation: str, in_with: bool, item: int | None) -> list[str] | None:
+    """The classes an annotation says a value is an instance of; None if it says anything else.
 
     ``Response``, ``"Response"``, ``Optional[Response]`` and ``Response | None``
-    all name ``Response``. For a function used in a ``with``, so does
-    ``Iterator[Response]``: that is how a generator-based context manager
-    says what it yields.
+    name ``Response``; ``A | B`` and ``Union[A, B]`` name both. For a function
+    used in a ``with``, so does ``Iterator[Response]``: that is how a
+    generator-based context manager says what it yields. With ``item``, the
+    annotation has to be a tuple, and that item of it is what is read.
     """
     text = annotation.strip().strip("\"'").strip()
-    sides = [side.strip() for side in text.split("|")]
-    if len(sides) == 2 and "None" in sides:
-        text = sides[0] if sides[1] == "None" else sides[1]
-    generic = _GENERIC.fullmatch(text)
-    if generic is not None:
+    names: list[str] = []
+    for side in _split(text, "|"):
+        if side == "None":
+            continue
+        generic = _GENERIC.fullmatch(side)
+        if generic is None:
+            if item is not None or not _DOTTED.fullmatch(side):
+                return None
+            names.append(side)
+            continue
         wrapper, inside = generic.groups()
-        if wrapper == "Optional":
-            return _plain_type(inside, in_with)
-        if in_with and wrapper in _YIELDING:
-            return _plain_type(_first_argument(inside), False)
-        return None
-    return text if _DOTTED.fullmatch(text) else None
+        arguments = _split(inside, ",")
+        inner: list[tuple[str, bool]]
+        if item is not None:
+            if wrapper not in ("tuple", "Tuple"):
+                return None
+            if len(arguments) == 2 and arguments[1] == "...":
+                arguments = [arguments[0]] * (item + 1)  # tuple[T, ...]: every item is a T
+            if item >= len(arguments):
+                return None
+            inner = [(arguments[item], False)]
+        elif wrapper in ("Optional", "Union"):
+            inner = [(argument, in_with) for argument in arguments]
+        elif in_with and wrapper in _YIELDING:
+            inner = [(arguments[0], False)]
+        else:
+            return None  # list[T], dict[K, V], Callable[...]: not an instance of T
+        for argument, yielded in inner:
+            found = _type_names(argument, yielded, None)
+            if found is None:
+                return None
+            names += found
+    return names
 
 
-def _first_argument(arguments: str) -> str:
-    """``Response`` out of ``Response, None, None``, minding nested brackets."""
-    depth = 0
-    for position, character in enumerate(arguments):
-        depth += character == "["
-        depth -= character == "]"
-        if character == "," and depth == 0:
-            return arguments[:position]
-    return arguments
+def _split(text: str, separator: str) -> list[str]:
+    """``text`` cut at each ``separator`` that is not inside brackets."""
+    parts, depth, start = [], 0, 0
+    for position, character in enumerate(text):
+        depth += character in "[("
+        depth -= character in "])"
+        if character == separator and depth == 0:
+            parts.append(text[start:position].strip())
+            start = position + 1
+    return [*parts, text[start:].strip()]
 
 
 def _defined_around(index: _Index, path: str, name: str, scope: str | None) -> str | None:

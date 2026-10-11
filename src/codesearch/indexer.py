@@ -22,7 +22,7 @@ from qdrant_client import QdrantClient, models
 from sqlalchemy import Engine
 
 from codesearch import store
-from codesearch.analysis import analyze
+from codesearch.analysis import ANALYZER_VERSION, analyze
 from codesearch.domain import (
     Attribute,
     Chunk,
@@ -149,8 +149,8 @@ def index_repository(
     """Bring the index of ``repo_name`` to ``rev``.
 
     Only files whose content changed since the indexed commit are processed,
-    unless ``full`` is set or the embedding model is not the one the index was
-    built with, in which case everything is rebuilt.
+    unless ``full`` is set, or the embedding model or the analyzer is not the
+    one the index was built with, in which case everything is rebuilt.
 
     One process at a time does this for a repository. A second one waits if
     ``wait_for_lock`` is set and otherwise fails with `RepositoryBusyError`.
@@ -194,7 +194,11 @@ def _index(
     with engine.connect() as connection:
         snapshot = store.find_snapshot(connection, repo_name)
         incremental = (
-            snapshot is not None and not full and snapshot.embedding_model == embedder.name
+            snapshot is not None
+            and not full
+            and snapshot.embedding_model == embedder.name
+            # What an older analyzer stored would be read with this one's meaning.
+            and snapshot.analyzer == ANALYZER_VERSION
         )
         known = store.indexed_files(connection, snapshot.id) if snapshot and incremental else {}
         # What an interrupted run left half done is done again, whatever its content.
@@ -217,7 +221,9 @@ def _index(
     rows = _Rows(repo_name)
 
     with engine.begin() as connection:  # 1
-        snapshot_id = store.begin_update(connection, repo_name, commit, embedder.name)
+        snapshot_id = store.begin_update(
+            connection, repo_name, commit, embedder.name, ANALYZER_VERSION
+        )
         store.mark_pending(connection, snapshot_id, stale)
 
     conditions: list[Any] = [
@@ -296,6 +302,7 @@ class _Rows:
                         "signature": symbol.signature,
                         "docstring": symbol.docstring,
                         "bases": list(symbol.bases),
+                        "decorators": list(symbol.decorators),
                     }
                 )
             for item in analysis.imports:
@@ -451,6 +458,7 @@ def _edge_rows(
                         span=Span(0, 0, row["start_line"], row["end_line"]),
                         signature=row["signature"],
                         bases=tuple(row["bases"]),
+                        decorators=tuple(row["decorators"]),
                     )
                     for row in stored["symbols"]
                 ],

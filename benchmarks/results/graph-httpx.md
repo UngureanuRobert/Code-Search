@@ -6,8 +6,8 @@
 | import | 1042 | 11 | 0 | 99.0% |
 | self | 102 | 0 | 0 | 100.0% |
 | inherited | 28 | 0 | 0 | 100.0% |
-| typed | 586 | 0 | 4 | 100.0% |
-| name | 12 | 8 | 4 | 60.0% |
+| typed | 614 | 0 | 4 | 100.0% |
+| name | 4 | 8 | 4 | 33.3% |
 
-Overall precision where Jedi has an answer: 98.5% (2036/2068).
-Recall: 97.1%. Of the calls Jedi resolves to a definition in the repository, the resolver finds the same one for 2036, a different one for 32, and none for 28.
+Overall precision where Jedi has an answer: 98.5% (2056/2088).
+Recall: 98.1%. Of the calls Jedi resolves to a definition in the repository, the resolver finds the same one for 2056, a different one for 32, and none for 8.

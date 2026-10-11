@@ -6,8 +6,8 @@ import ast
 import inspect
 import re
 import warnings
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 
 from tree_sitter import Node
 
@@ -25,11 +25,11 @@ _MAX_ALTERNATIVES = 6
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
-# Per name, every description of what binds it; None for a binding that says nothing.
-_Bound = dict[str, set[str | None]]
 # Marks a description that came from an annotation. An annotation is evaluated
 # outside the function, so a name in it is never one of the function's locals.
 _OUTSIDE = "@"
+# In place of a description: the name is not a local, so it means what it says.
+_AS_WRITTEN = "<as written>"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +46,7 @@ class PythonExtractor:
     ) -> tuple[list[Symbol], list[Import], list[Reference], list[Attribute]]:
         walk = _Walk(lines)
         walk.visit(root, _Scope())
-        walk.calls(root, None, _local_types(None, root)[0], {})
+        walk.calls(root, None, _Locals(None, root))
         walk.references.sort(key=lambda reference: reference.line)
         attributes = [
             Attribute(owner, name, holds)
@@ -64,6 +64,7 @@ class _Walk:
         self.references: list[Reference] = []
         # Per class, what its `self.attribute`s hold, where the code says.
         self.attributes: dict[str, dict[str, str]] = {}
+        self._locals: dict[int, _Locals] = {}
 
     def visit(self, node: Node, scope: _Scope) -> None:
         for child in node.named_children:
@@ -129,24 +130,65 @@ class _Walk:
             self._refer(_chain(base), ReferenceKind.INHERIT, line, qualname)
         if body is not None:
             if is_class:
-                self.attributes[qualname] = _attribute_types(body)
+                self.attributes[qualname] = self._attributes_of(body)
             self.visit(body, _Scope(qualname, kind))
-            types = {} if is_class else _local_types(node, body)[0]
-            is_method = kind is SymbolKind.METHOD and scope.qualname is not None
-            attributes = self.attributes.get(scope.qualname or "", {}) if is_method else {}
-            self.calls(body, qualname, types, attributes)
+            local = _Locals(None, None) if is_class else self._locals_of(node, body)
+            self.calls(body, qualname, local)
 
-    def calls(
-        self,
-        body: Node,
-        scope: str | None,
-        types: Mapping[str, str],
-        attributes: Mapping[str, str],
-    ) -> None:
+    def _locals_of(self, function: Node, body: Node) -> _Locals:
+        if function.id not in self._locals:
+            self._locals[function.id] = _Locals(function, body)
+        return self._locals[function.id]
+
+    def _attributes_of(self, class_body: Node) -> dict[str, str]:
+        """What the ``self.attribute``s of a class hold, read from all of its methods.
+
+        An annotation is a statement of intent and wins over what is assigned.
+        Without one, every assignment to the attribute has to say what it
+        assigns; the attribute then holds one of those things.
+        """
+        declared: dict[str, set[str | None]] = {}
+        assigned: dict[str, set[str | None]] = {}
+        for statement in class_body.named_children:
+            definition = statement
+            if statement.type == "decorated_definition":
+                definition = statement.child_by_field_name("definition") or statement
+            body = definition.child_by_field_name("body")
+            if definition.type == "function_definition" and body is not None:
+                local = self._locals_of(definition, body)
+                for key, found in local.bound.items():
+                    owner, _, name = key.partition(".")
+                    if owner not in _SELF or not name or "." in name:
+                        continue
+                    for binding in found:
+                        if binding.kind == "declared":
+                            declared.setdefault(name, set()).add(local.said(binding))
+                        elif binding.kind == "assigned":
+                            assigned.setdefault(name, set()).add(local.said(binding))
+            elif statement.type == "expression_statement":
+                for child in statement.named_children:
+                    target = (
+                        child.child_by_field_name("left") if child.type == "assignment" else None
+                    )
+                    annotation = child.child_by_field_name("type")
+                    if (
+                        target is not None
+                        and target.type == "identifier"
+                        and annotation is not None
+                    ):
+                        declared.setdefault(_text(target), set()).add(_annotated(annotation))
+        types: dict[str, str] = {}
+        for name in declared.keys() | assigned.keys():
+            expression = _agreed(declared[name] if name in declared else assigned[name])
+            if expression is not None:
+                types[name] = expression
+        return types
+
+    def calls(self, body: Node, scope: str | None, local: _Locals) -> None:
         """Record every call written directly in ``body``, not inside a nested definition.
 
-        ``types`` and ``attributes`` say what the local names and the
-        ``self.attribute``s of that body hold, where that is known.
+        ``local`` says what the names of that body hold where a call is made
+        on one, as far as the code around the call says.
         """
         stack = list(body.children)
         while stack:
@@ -160,7 +202,7 @@ class _Walk:
                 # recorded when the enclosing call is reached.
                 if name and name != "super":
                     line = self._lines.line_of(node.start_byte)
-                    receiver = _receiver(name, types, attributes)
+                    receiver = local.receiver(name, node)
                     self._refer(name, ReferenceKind.CALL, line, scope, receiver)
             stack.extend(node.children)
 
@@ -259,241 +301,425 @@ def _chain(node: Node) -> str | None:
     return None
 
 
-def _receiver(name: str, types: Mapping[str, str], attributes: Mapping[str, str]) -> str | None:
-    """What the variable a method is called on holds, if the code around the call says."""
-    parts = name.split(".")
-    if len(parts) < 2:
-        return None
-    if parts[0] in _SELF:
-        return attributes.get(parts[1]) if len(parts) > 2 else None
-    return types.get(parts[0])
+@dataclass(frozen=True, slots=True, eq=False)
+class _Binding:
+    """One place in a function that says what a name, or a chain such as ``self.stream``, holds.
 
-
-def _local_types(function: Node | None, body: Node) -> tuple[dict[str, str], frozenset[str]]:
-    """What the local names of a function hold, and all the names it binds.
-
-    A name has a type only if every place that binds it says what it binds:
-    a parameter with an annotation, ``name: T``, ``name = Callee(...)``,
-    ``with Callee(...) as name``. One assignment that says nothing and the
-    name is unknown; the order of statements is not followed, so anything
-    less strict would be a guess presented as a fact. Places that say
-    different things make alternatives: the name holds one of them.
+    Two places that say the same thing are still two places, hence ``eq=False``.
     """
-    bound: _Bound = {}
-    parameters = function.child_by_field_name("parameters") if function is not None else None
-    for parameter in parameters.named_children if parameters is not None else ():
-        _bind_parameter(parameter, bound)
-    for node in _statements(body):
-        kind = node.type
-        if kind == "assignment":
-            _bind_assignment(node, bound)
-        elif kind in ("augmented_assignment", "for_statement", "for_in_clause"):
-            _bind_unknown(node.child_by_field_name("left"), bound)
-        elif kind == "as_pattern":
-            _bind_alias(node, bound)
-        elif kind == "named_expression":
-            _bind_unknown(node.child_by_field_name("name"), bound)
-        elif kind in ("global_statement", "nonlocal_statement"):
-            for child in node.named_children:
-                _bind_unknown(child, bound)
 
-    stated = {name: _agreed(found) for name, found in bound.items()}
-    types: dict[str, str] = {}
-    for name in stated:
-        expression = _through_locals(stated[name], stated, frozenset({name}))
-        if expression is not None:
-            types[name] = expression
-    return types, frozenset(bound)
+    start: int
+    """Byte offset from which it holds; -1 for a parameter."""
+    holds: str | None
+    """A description as written at that place; None if the place says nothing."""
+    read: Node | None = None
+    """Where the names in ``holds`` are read: the value assigned, the test made."""
+    block: Node | None = None
+    """The statements among which, from ``start`` on, it is certain to have happened."""
+    private: bool = False
+    """A name of a comprehension or of a lambda: it exists only inside ``block``."""
+    kind: str = "assigned"
+    """``assigned``, ``declared`` by an annotation, ``narrowed`` by an ``isinstance``
+    test, or ``derived``: an attribute of whatever the name before it holds."""
+
+
+class _Locals:
+    """What the names of one function hold, at each place in it.
+
+    A place that binds a name says what it binds or says nothing: a parameter
+    with an annotation, ``name: T``, ``name = Callee(...)``, ``with Callee(...)
+    as name``, ``a, b = callee()``, ``name = this if test else that``,
+    ``assert isinstance(name, T)``. The same goes for a chain of attributes
+    such as ``self.stream``.
+
+    The order of statements is followed as far as their layout shows it. A
+    binding that is a statement of a block is certain to have happened for
+    every later statement of that block, so it hides the ones before it. One
+    under an ``if``, a loop or a ``try`` may or may not have happened: it adds
+    an alternative. In a loop, what is bound further down comes round again.
+    If one of the bindings that may be in force says nothing, the name is
+    unknown there: anything less strict would be a guess presented as a fact.
+    """
+
+    def __init__(self, function: Node | None, body: Node | None) -> None:
+        self.bound: dict[str, list[_Binding]] = {}
+        self._body = body
+        self._said: dict[_Binding, str | None] = {}
+        if body is None:
+            return
+        parameters = function.child_by_field_name("parameters") if function is not None else None
+        for parameter in parameters.named_children if parameters is not None else ():
+            name, annotation = _parameter(parameter)
+            # `self` is the instance: the graph knows which class that is.
+            if name and name not in _SELF:
+                holds = _declared(annotation) if annotation is not None else None
+                self._bind(name, _Binding(-1, holds, None, body, kind="declared"))
+        self._collect(body)
+
+    def receiver(self, name: str, call: Node) -> str | None:
+        """What the object a method is called on holds, for the call written as ``name``."""
+        parts = name.split(".")
+        if len(parts) < 2:
+            return None
+        described = self.describe(parts[:-1], call, frozenset())
+        return None if described in (None, _AS_WRITTEN, *_SELF) else described
+
+    def said(self, binding: _Binding, seen: frozenset[_Binding] = frozenset()) -> str | None:
+        """What one binding says, with the locals it mentions replaced by what they hold."""
+        if binding not in self._said:
+            self._said[binding] = self._expand(binding.holds, binding.read, seen | {binding})
+        return self._said[binding]
+
+    def describe(self, parts: Sequence[str], use: Node, seen: frozenset[_Binding]) -> str | None:
+        """What the dotted name ``parts`` holds at ``use``; `_AS_WRITTEN` if nothing here says."""
+        found = self.bound.get(".".join(parts), [])
+        if len(parts) == 1:
+            if not found:
+                return parts[0] if parts[0] in _SELF else _AS_WRITTEN
+            return self._held(found, parts, use, seen)
+        if not found:
+            return self._derived(parts, use, seen)
+        # Something here says what the chain holds. Until it does, and again
+        # once the object it is an attribute of is replaced, it holds whatever
+        # that object's attribute holds.
+        places = [*found, _Binding(-1, None, None, self._body, kind="derived")]
+        for end in range(1, len(parts)):
+            for binding in self.bound.get(".".join(parts[:end]), ()):
+                if binding.kind != "narrowed":
+                    places.append(replace(binding, holds=None, read=None, kind="derived"))
+        return self._held(places, parts, use, seen)
+
+    def _held(
+        self, places: Sequence[_Binding], parts: Sequence[str], use: Node, seen: frozenset[_Binding]
+    ) -> str | None:
+        """What the bindings that may be in force at ``use`` say together."""
+        reaching = self._reaching(places, use)
+        if not reaching:
+            return None
+        alternatives: dict[str, None] = {}
+        for binding in reaching:
+            if len(parts) > 1 and binding.holds is None:
+                found = self._derived(parts, use, seen)
+            elif binding in seen:
+                return None  # described in terms of itself: round a loop
+            else:
+                found = self.said(binding, seen)
+            if found is None:
+                return None
+            if found == _AS_WRITTEN:
+                if len(reaching) > 1:
+                    return None
+                return found
+            alternatives.update(dict.fromkeys(found.split("|")))
+        return "|".join(sorted(alternatives)) if len(alternatives) <= _MAX_ALTERNATIVES else None
+
+    def _derived(self, parts: Sequence[str], use: Node, seen: frozenset[_Binding]) -> str | None:
+        """``parts`` as an attribute of what the name before its last dot holds."""
+        base = self.describe(parts[:-1], use, seen)
+        if base is None or base == _AS_WRITTEN:
+            return base
+        return "|".join(f"{held}.{parts[-1]}" for held in base.split("|"))
+
+    def _reaching(self, places: Sequence[_Binding], use: Node) -> list[_Binding] | None:
+        """The bindings one of which is in force at ``use``; None if the name is another's there."""
+        at = use.start_byte
+        loops: list[Node] = []
+        later = False
+        node = use.parent
+        while node is not None and node != self._body:
+            if node.type in ("for_statement", "while_statement"):
+                loops.append(node)
+            later = later or node.type in ("lambda", "generator_expression")
+            node = node.parent
+
+        visible: list[tuple[_Binding, bool]] = []
+        for binding in places:
+            block = binding.block
+            inside = block is not None and block.start_byte <= at < block.end_byte
+            if binding.private:
+                if inside:
+                    return None  # the comprehension's or the lambda's own name
+                continue
+            visible.append((binding, inside))
+        if later:
+            # Runs when it is called, by which time any of them may be in force.
+            return [binding for binding, _ in visible]
+        certain = [binding for binding, inside in visible if inside and binding.start <= at]
+        last = max(certain, key=lambda binding: binding.start, default=None)
+        floor = last.start if last is not None else -2
+        # A loop the last certain binding is outside of: what it binds comes round again.
+        # A binding holds from the end of its statement, which may be the end of the loop.
+        around = [
+            loop
+            for loop in loops
+            if last is None or not loop.start_byte <= last.start <= loop.end_byte
+        ]
+        return [
+            binding
+            for binding, _ in visible
+            if binding is last
+            or floor < binding.start <= at
+            or any(loop.start_byte <= binding.start <= loop.end_byte for loop in around)
+        ]
+
+    def _expand(
+        self, description: str | None, site: Node | None, seen: frozenset[_Binding]
+    ) -> str | None:
+        """Rewrite ``client.get()`` in terms of what the local ``client`` holds where it is read.
+
+        Leaves alone what starts at a module-level name; gives up on what
+        starts at a local of unknown type.
+        """
+        if description is None:
+            return None
+        rewritten: dict[str, None] = {}
+        for alternative in description.split("|"):
+            match = _DOTTED.match(alternative)
+            if alternative.startswith(_OUTSIDE) or site is None or match is None:
+                found = [alternative.removeprefix(_OUTSIDE)]
+            else:
+                names = match.group().split(".")
+                rest = alternative[match.end() :]
+                # In `client.get()` the object is `client`; in `request.url` it is all of it.
+                called = rest.startswith("(")
+                owner = names[:-1] if called else names
+                method = f".{names[-1]}" if called and owner else ""
+                base = self.describe(owner or names, site, seen)
+                if base == _AS_WRITTEN:
+                    found = [alternative]
+                elif base is None:
+                    return None
+                elif called and not owner and ("(" in base or "[" in base):
+                    return None  # a local holding the result of a call, itself called
+                else:
+                    found = [f"{held}{method}{rest}" for held in base.split("|")]
+            if any(held.count("(") > _MAX_TYPE_CALLS for held in found):
+                return None
+            rewritten.update(dict.fromkeys(found))
+        return "|".join(rewritten) if len(rewritten) <= _MAX_ALTERNATIVES else None
+
+    def _bind(self, key: str, binding: _Binding) -> None:
+        self.bound.setdefault(key, []).append(binding)
+
+    def _unknown(
+        self, target: Node | None, start: int, block: Node | None = None, private: bool = False
+    ) -> None:
+        """Mark what a target binds as holding something nothing here describes."""
+        for name in _names(target):
+            self._bind(name, _Binding(start, None, None, block, private))
+        chain = _chain(target) if target is not None and target.type == "attribute" else None
+        if chain:
+            self._bind(chain, _Binding(start, None))
+
+    def _collect(self, body: Node) -> None:
+        # An explicit stack: an expression of a few thousand terms is that many levels deep.
+        stack = [body]
+        while stack:
+            node = stack.pop()
+            for child in node.children:
+                kind = child.type
+                if kind in _DEFINITIONS or kind == "decorated_definition":
+                    continue  # a scope of its own
+                if kind == "assignment":
+                    self._assignment(child)
+                elif kind == "augmented_assignment":
+                    self._unknown(child.child_by_field_name("left"), child.end_byte)
+                elif kind == "for_statement":
+                    self._unknown(child.child_by_field_name("left"), child.start_byte)
+                elif kind == "for_in_clause":
+                    # `node` is the comprehension, the only place its names exist.
+                    self._unknown(child.child_by_field_name("left"), node.start_byte, node, True)
+                elif kind == "lambda":
+                    parameters = child.child_by_field_name("parameters")
+                    for parameter in parameters.named_children if parameters is not None else ():
+                        name, _ = _parameter(parameter)
+                        if name:
+                            self._bind(name, _Binding(child.start_byte, None, None, child, True))
+                elif kind == "as_pattern":
+                    self._alias(child)
+                elif kind == "named_expression":
+                    name_node = child.child_by_field_name("name")
+                    value = child.child_by_field_name("value")
+                    if name_node is not None and value is not None:
+                        holds = _described(value)
+                        self._bind(_text(name_node), _Binding(child.end_byte, holds, value))
+                elif kind == "assert_statement" and child.named_children:
+                    self._narrow(child.named_children[0], child.end_byte, _block_of(child))
+                elif kind in ("if_statement", "elif_clause"):
+                    self._test(child)
+                stack.append(child)
+
+    def _assignment(self, node: Node) -> None:
+        target = node.child_by_field_name("left")
+        annotation = node.child_by_field_name("type")
+        value = node.child_by_field_name("right")
+        while value is not None and value.type == "assignment":  # a = b = Callee()
+            value = value.child_by_field_name("right")
+        if target is None:
+            return
+        end, block = node.end_byte, _block_of(node)
+        key = _chain(target) if target.type in ("identifier", "attribute") else None
+        if key and key.partition(".")[0] != "super":
+            if annotation is not None:
+                declared = _Binding(end, _declared(annotation), None, block, kind="declared")
+                self._bind(key, declared)
+            else:
+                holds = _described(value) if value is not None else None
+                self._bind(key, _Binding(end, holds, value, block))
+            return
+        names = target.named_children if target.type in ("pattern_list", "tuple_pattern") else []
+        if value is None or not names or any(name.type != "identifier" for name in names):
+            self._unknown(target, end)
+            return
+        if value.type in ("expression_list", "tuple") and len(value.named_children) == len(names):
+            given = [(_described(item), item) for item in value.named_children]  # a, b = x, y
+        else:
+            called = _called(value)  # a, b = callee(): the items of what it returns
+            given = [
+                (f"{called}[{position}]" if called else None, value)
+                for position in range(len(names))
+            ]
+        for name, (holds, read) in zip(names, given, strict=True):
+            self._bind(_text(name), _Binding(end, holds, read, block))
+
+    def _alias(self, node: Node) -> None:
+        """``with Callee(...) as name`` says what ``name`` holds; ``except E as name`` does not."""
+        alias = node.child_by_field_name("alias")
+        names = alias.named_children if alias is not None else []
+        value = node.named_children[0] if node.named_children else None
+        item = node.parent
+        in_with = item is not None and item.type == "with_item"
+        if in_with and value is not None and len(names) == 1 and names[0].type == "identifier":
+            clause = item.parent if item is not None else None
+            statement = clause.parent if clause is not None else None
+            block = _block_of(statement) if statement is not None else None
+            holds = _called(value, "(with)")
+            self._bind(_text(names[0]), _Binding(node.end_byte, holds, value, block))
+        else:
+            self._unknown(alias, node.end_byte)
+
+    def _test(self, node: Node) -> None:
+        """What an ``if`` says about a name: inside it, or after it when it leaves otherwise."""
+        test = node.child_by_field_name("condition")
+        then = node.child_by_field_name("consequence")
+        if test is None or then is None:
+            return
+        self._narrow(test, then.start_byte, then)
+        alone = node.type == "if_statement" and not node.children_by_field_name("alternative")
+        if alone and test.type == "not_operator" and _leaves(then):
+            # if not isinstance(x, T): raise ...   from here on, x is a T
+            argument = test.child_by_field_name("argument")
+            if argument is not None:
+                self._narrow(argument, node.end_byte, _block_of(node))
+
+    def _narrow(self, test: Node, start: int, block: Node | None) -> None:
+        found = _narrowed(test)
+        if found is not None:
+            self._bind(found[0], _Binding(start, found[1], test, block, kind="narrowed"))
 
 
 def _declared(annotation: Node) -> str | None:
     """What an annotation on a local name says, marked as coming from outside the function."""
     described = _annotated(annotation)
-    return _OUTSIDE + described if described else None
-
-
-def _attribute_types(class_body: Node) -> dict[str, str]:
-    """What the ``self.attribute``s of a class hold, read from all of its methods.
-
-    An annotation is a statement of intent and wins over what is assigned.
-    Without one, every assignment to the attribute has to say what it assigns;
-    the attribute then holds one of those things.
-    """
-    declared: _Bound = {}
-    assigned: _Bound = {}
-    for statement in class_body.named_children:
-        definition = statement
-        if statement.type == "decorated_definition":
-            definition = statement.child_by_field_name("definition") or statement
-        if definition.type == "function_definition":
-            _bind_attributes(definition, declared, assigned)
-        elif statement.type == "expression_statement":
-            for child in statement.named_children:
-                target = child.child_by_field_name("left") if child.type == "assignment" else None
-                annotation = child.child_by_field_name("type")
-                if target is not None and target.type == "identifier" and annotation is not None:
-                    declared.setdefault(_text(target), set()).add(_annotated(annotation))
-    types: dict[str, str] = {}
-    for name in declared.keys() | assigned.keys():
-        expression = _agreed(declared[name]) if name in declared else _agreed(assigned[name])
-        if expression is not None:
-            types[name] = expression.replace(_OUTSIDE, "")
-    return types
-
-
-def _bind_attributes(method: Node, declared: _Bound, assigned: _Bound) -> None:
-    """Record what one method says about ``self.attribute``s."""
-    body = method.child_by_field_name("body")
-    parameters = method.child_by_field_name("parameters")
-    first = parameters.named_children[:1] if parameters is not None else []
-    if body is None or not first or first[0].type != "identifier":
-        return
-    owner = _text(first[0])
-    types, names = _local_types(method, body)
-    for node in _statements(body):
-        target = node.child_by_field_name("left") if node.type == "assignment" else None
-        if target is None or target.type != "attribute":
-            continue
-        holder = target.child_by_field_name("object")
-        attribute = target.child_by_field_name("attribute")
-        if holder is None or attribute is None or _bytes(holder) != owner.encode():
-            continue
-        annotation = node.child_by_field_name("type")
-        value = node.child_by_field_name("right")
-        if annotation is not None:
-            declared.setdefault(_text(attribute), set()).add(_annotated(annotation))
-        elif value is not None and value.type == "identifier":
-            # `self.stream = stream`: the attribute holds what the local holds.
-            assigned.setdefault(_text(attribute), set()).add(types.get(_text(value)))
-        else:
-            expression = _called(value) if value is not None else None
-            expression = _through_locals(expression, types, frozenset(), known=names)
-            assigned.setdefault(_text(attribute), set()).add(expression)
-
-
-def _statements(body: Node) -> list[Node]:
-    """Every node of a body that belongs to it, not to a definition nested inside."""
-    found = []
-    stack = list(body.children)
-    while stack:
-        node = stack.pop()
-        if node.type in _DEFINITIONS or node.type in ("decorated_definition", "lambda"):
-            continue
-        found.append(node)
-        stack.extend(node.children)
-    return found
+    return "|".join(_OUTSIDE + name for name in described.split("|")) if described else None
 
 
 def _agreed(found: set[str | None]) -> str | None:
-    """What a name holds going by all its bindings: one thing, or one of a few.
+    """What an attribute holds going by everything said of it: one thing, or one of a few.
 
-    None if any binding says nothing, or if together they say too much.
+    None if one of them says nothing, or if together they say too much.
     """
     if not found or None in found:
         return None
-    alternatives = sorted({alternative for said in found if said for alternative in _split(said)})
+    alternatives = sorted(
+        {alternative for said in found if said for alternative in said.split("|")}
+    )
     return "|".join(alternatives) if len(alternatives) <= _MAX_ALTERNATIVES else None
 
 
-def _split(description: str) -> list[str]:
-    """The alternatives of a description, each keeping the mark of where it came from."""
-    mark = _OUTSIDE if description.startswith(_OUTSIDE) else ""
-    return [mark + alternative for alternative in description.removeprefix(_OUTSIDE).split("|")]
+def _block_of(node: Node) -> Node | None:
+    """The statements a statement is one of; None if it is part of an expression."""
+    parent = node.parent
+    while parent is not None and parent.type == "assignment":
+        parent = parent.parent
+    if parent is not None and parent.type == "expression_statement":
+        parent = parent.parent
+    return parent if parent is not None and parent.type in ("block", "module") else None
 
 
-def _through_locals(
-    expression: str | None,
-    stated: Mapping[str, str | None],
-    seen: frozenset[str],
-    known: frozenset[str] | None = None,
-) -> str | None:
-    """Rewrite ``client.get()`` in terms of what the local ``client`` holds.
-
-    Leaves alone an expression that starts at a module-level name or at
-    ``self``; gives up on one that starts at a local of unknown type.
-    """
-    if expression is None:
-        return None
-    rewritten: dict[str, None] = {}
-    for alternative in expression.split("|"):
-        if alternative.startswith(_OUTSIDE):
-            found: list[str] = [alternative.removeprefix(_OUTSIDE)]
-        else:
-            match = _NAME.match(alternative)
-            root = match.group() if match else ""
-            local = root in stated if known is None else root in known
-            if not local or root in _SELF:
-                found = [alternative]
-            else:
-                rest = alternative[len(root) :]
-                if root in seen or not rest.startswith("."):
-                    return None  # defined in terms of itself, or a local being called
-                base = _through_locals(stated.get(root), stated, seen | {root}, known)
-                if base is None:
-                    return None
-                found = [held + rest for held in base.split("|")]
-        if any(held.count("(") > _MAX_TYPE_CALLS for held in found):
-            return None
-        rewritten.update(dict.fromkeys(found))
-    return "|".join(rewritten) if len(rewritten) <= _MAX_ALTERNATIVES else None
+def _leaves(block: Node) -> bool:
+    """Whether a block always ends by leaving: nothing after the ``if`` it belongs to runs."""
+    statements = [child for child in block.named_children if child.type != "comment"]
+    leaving = ("raise_statement", "return_statement", "continue_statement", "break_statement")
+    return bool(statements) and statements[-1].type in leaving
 
 
-def _bind_parameter(parameter: Node, bound: _Bound) -> None:
+def _names(target: Node | None) -> list[str]:
+    """The plain names a target binds. ``self.x = ...`` and ``d[k] = ...`` bind none."""
+    found = []
+    stack = [target] if target is not None else []
+    while stack:
+        node = stack.pop()
+        if node.type == "identifier":
+            found.append(_text(node))
+        elif node.type not in ("attribute", "subscript"):
+            stack.extend(reversed(node.named_children))
+    return found
+
+
+def _parameter(parameter: Node) -> tuple[str | None, Node | None]:
+    """The name a parameter binds and its annotation, if that says what the name holds."""
     if parameter.type == "identifier":
-        bound.setdefault(_text(parameter), set()).add(None)
-        return
+        return _text(parameter), None
     name = parameter.child_by_field_name("name")
     if name is None and parameter.named_children:
         name = parameter.named_children[0]
     if name is None or name.type != "identifier":
-        _bind_unknown(name, bound)  # `*args: T` is a tuple of T, not a T
-        return
-    annotation = parameter.child_by_field_name("type")
-    bound.setdefault(_text(name), set()).add(
-        _declared(annotation) if annotation is not None else None
-    )
+        inner = _names(name)  # `*args: T` is a tuple of T, not a T
+        return (inner[0] if inner else None), None
+    return _text(name), parameter.child_by_field_name("type")
 
 
-def _bind_assignment(node: Node, bound: _Bound) -> None:
-    target = node.child_by_field_name("left")
-    if target is None or target.type != "identifier":
-        _bind_unknown(target, bound)
-        return
-    annotation = node.child_by_field_name("type")
-    value = node.child_by_field_name("right")
-    while value is not None and value.type == "assignment":  # a = b = Callee()
-        value = value.child_by_field_name("right")
-    if annotation is not None:
-        described = _declared(annotation)
-    else:
-        described = _called(value) if value is not None else None
-    bound.setdefault(_text(target), set()).add(described)
+def _narrowed(test: Node) -> tuple[str, str] | None:
+    """The name and what it holds, for the test ``isinstance(name, Class)``; None for any other."""
+    while test.type == "parenthesized_expression" and len(test.named_children) == 1:
+        test = test.named_children[0]
+    if test.type != "call":
+        return None
+    function = test.child_by_field_name("function")
+    arguments = test.child_by_field_name("arguments")
+    if function is None or arguments is None or _bytes(function) != b"isinstance":
+        return None
+    given = arguments.named_children
+    if len(given) != 2:
+        return None
+    key = _chain(given[0])
+    classes = given[1].named_children if given[1].type == "tuple" else [given[1]]
+    names = [_chain(item) for item in classes]
+    if not key or key.partition(".")[0] == "super" or not names or not all(names):
+        return None
+    if len(names) > _MAX_ALTERNATIVES:
+        return None
+    return key, "|".join(f"{name}()" for name in dict.fromkeys(names))
 
 
-def _bind_alias(node: Node, bound: _Bound) -> None:
-    """``with Callee(...) as name`` says what ``name`` holds; ``except E as name`` does not."""
-    alias = node.child_by_field_name("alias")
-    names = alias.named_children if alias is not None else []
-    value = node.named_children[0] if node.named_children else None
-    in_with = node.parent is not None and node.parent.type == "with_item"
-    if in_with and value is not None and len(names) == 1 and names[0].type == "identifier":
-        bound.setdefault(_text(names[0]), set()).add(_called(value, "(with)"))
-    else:
-        _bind_unknown(alias, bound)
+def _described(value: Node, depth: int = 0) -> str | None:
+    """What an expression gives, where its shape says: a call of a dotted name or such a name.
 
-
-def _bind_unknown(target: Node | None, bound: _Bound) -> None:
-    """Mark the names a target binds as holding something unknown.
-
-    ``self.x = ...`` and ``d[k] = ...`` bind no name, so they mark nothing.
+    ``this if test else that`` gives one of the two. Anything else says nothing.
     """
-    if target is None or target.type in ("attribute", "subscript"):
-        return
-    if target.type == "identifier":
-        bound.setdefault(_text(target), set()).add(None)
-        return
-    for child in target.named_children:
-        _bind_unknown(child, bound)
+    while value.type in ("await", "parenthesized_expression") and len(value.named_children) == 1:
+        value = value.named_children[0]
+    if value.type == "conditional_expression":
+        sides = value.named_children
+        if len(sides) != 3 or depth == _MAX_ALTERNATIVES:
+            return None
+        first, second = _described(sides[0], depth + 1), _described(sides[2], depth + 1)
+        return f"{first}|{second}" if first and second else None
+    if value.type == "call":
+        return _called(value)
+    name = _chain(value)
+    return name if name and name.partition(".")[0] != "super" else None
 
 
 def _called(value: Node, how: str = "()") -> str | None:
