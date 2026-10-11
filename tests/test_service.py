@@ -10,8 +10,6 @@ import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
-import anthropic
-import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from qdrant_client import QdrantClient
@@ -23,6 +21,8 @@ from codesearch.api import create_app
 from codesearch.config import Settings, get_settings
 from codesearch.history import update_history
 from codesearch.indexer import index_repository
+from codesearch.llm import ModelError
+from codesearch.search import Followed
 from codesearch.service import (
     AnswerError,
     NotConfiguredError,
@@ -83,8 +83,8 @@ class World:
     """Every model the service has loaded, by name."""
     asked: list[tuple[str, int]] = field(default_factory=list)
     """Every question that reached the language model, with how many sources it was given."""
-    chains: list[int] = field(default_factory=list)
-    """For each of them, how many of the first sources it was told are a chain of calls."""
+    chains: list[Followed] = field(default_factory=list)
+    """For each of them, which of the first sources it was told came from following calls."""
 
 
 @pytest.fixture
@@ -100,6 +100,8 @@ def world(repo: RepoBuilder) -> Iterator[World]:
             "embedding_model": embedder.name,
             "reranker_model": "word",
             "anthropic_api_key": None,
+            # Whatever this machine is set up to answer with must not decide a test.
+            "answer_provider": "anthropic",
         }
     )
     engine = store.get_engine()
@@ -137,14 +139,13 @@ def world(repo: RepoBuilder) -> Iterator[World]:
         found.loads.append(model)
         return WordReranker("refund")
 
-    def answer(question: str, sources: Sequence[Source], chain: int) -> Answer:
+    def answer(question: str, sources: Sequence[Source], followed: Followed) -> Answer:
         found.asked.append((question, len(sources)))
-        found.chains.append(chain)
+        found.chains.append(followed)
         if question == "unreachable":
-            request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
-            raise anthropic.APIConnectionError(request=request)
+            raise ModelError("could not reach the model")
         return Answer(
-            "It is charged in pay [1].", True, (sources[0],), (9,), "claude-test", 4000, 200
+            "It is charged in pay [1].", True, (sources[0],), (9,), "claude-test", 4000, 200, 0.02
         )
 
     found.service = Service(
@@ -230,11 +231,11 @@ def test_an_answer_marks_the_sources_it_cites_and_reports_its_cost(world: World)
         (2, False),
     ]
     assert answer.rejected == (9,)
-    assert answer.cost == pytest.approx((4000 * 4.0 + 200 * 20.0) / 1_000_000)
+    assert answer.cost == 0.02  # what the model said it cost, passed on unchanged
     assert names(stages)[-1] == "answer"
     assert "rerank" in names(stages)
     # Nothing in the question names two definitions, so nothing was followed.
-    assert world.chains == [0]
+    assert world.chains == [Followed()]
     assert not any(source.followed for source in answer.sources)
 
 
@@ -248,12 +249,12 @@ def test_an_answer_about_a_chain_of_calls_is_given_the_chain_first(world: World)
         (2, "checkout"),  # in between, and nowhere in the question
         (3, "price"),
     ]
-    assert world.chains == [3]  # and the model is told which sources those are
+    assert world.chains == [Followed(3, "chain")]  # and the model is told which those are
     assert "follow calls" in names(stages)
 
 
 def test_a_model_api_failure_becomes_a_message_fit_to_show(world: World) -> None:
-    with pytest.raises(AnswerError, match="could not reach the Anthropic API"):
+    with pytest.raises(AnswerError, match="could not reach the model"):
         world.service.ask(world.name, "unreachable")
 
 

@@ -14,11 +14,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-import anthropic
 from qdrant_client import QdrantClient
 from sqlalchemy import Engine
 
-from codesearch import answering, store
+from codesearch import llm, store
 from codesearch.answering import Answer, Source, answer_question, number_sources
 from codesearch.config import Settings
 from codesearch.graph import Edge, dependents
@@ -30,12 +29,12 @@ from codesearch.models import (
     LocalReranker,
     Reranker,
 )
-from codesearch.search import CommitHit, HistorySearcher, Hit, Searcher
+from codesearch.search import CommitHit, Followed, HistorySearcher, Hit, Searcher
 from codesearch.timing import Stages
 
 Mode = Literal["symbol", "keyword", "semantic", "hybrid", "rerank"]
-# (question, sources, how many of the first sources are steps of a chain of calls)
-Answerer = Callable[[str, Sequence[Source], int], Answer]
+# (question, sources, which of the first sources came from following calls)
+Answerer = Callable[[str, Sequence[Source], Followed], Answer]
 
 _LOADING = "load models"
 
@@ -148,18 +147,25 @@ class Service:
         self._load_embedder = load_embedder
         self._embedders: dict[str, LazyEmbedder] = {}
         self._reranker = LazyReranker(settings.reranker_model, load_reranker)
-        self._answerer = answerer or _default_answerer(settings)
+        # A stand-in answerer, as tests pass, comes without a model to describe.
+        self._model = None if answerer else llm.from_settings(settings)
+        self._answerer = answerer or _answerer_for(self._model)
         # The models use every core and a lot of memory: one request at a time.
         self._lock = threading.Lock()
 
     @property
     def can_answer(self) -> bool:
-        """Whether questions can be answered by the language model (an API key is set)."""
+        """Whether questions can be answered: Claude needs an API key, a local model does not."""
         return self._answerer is not None
 
     @property
     def answer_model(self) -> str:
-        return self._settings.answer_model
+        return self._model.name if self._model else self._settings.answer_model
+
+    @property
+    def answer_local(self) -> bool:
+        """Whether answers come from a model on hardware of ours: free, and slower."""
+        return self._model.local if self._model else False
 
     def repositories(self) -> list[Repository]:
         with self._engine.connect() as connection:
@@ -177,11 +183,13 @@ class Service:
     def ask(self, repo: str, question: str, sources: int = 8) -> tuple[AnswerResult, Stages]:
         """Answer a question from the best search results, with checked citations.
 
-        When the question names two definitions that calls lead between, the
-        code along those calls comes first among the sources.
+        When the question names two definitions that calls lead between, or
+        one function that calls others, that code comes first among the sources.
         """
         if self._answerer is None:
-            raise NotConfiguredError("answers need ANTHROPIC_API_KEY to be set")
+            raise NotConfiguredError(
+                "answers need ANTHROPIC_API_KEY to be set, or CODESEARCH_ANSWER_PROVIDER=ollama"
+            )
         stages = Stages()
         with self._lock:
             hits, followed = self._searcher(repo, "rerank", stages).sources(
@@ -192,11 +200,13 @@ class Service:
         with stages.measure("answer"):
             try:
                 answer = self._answerer(question, numbered, followed)
-            except anthropic.AnthropicError as error:
-                raise AnswerError(answering.explain_failure(error)) from error
+            except llm.ModelError as error:
+                raise AnswerError(str(error)) from error
         cited = {source.number for source in answer.citations}
         views = tuple(
-            SourceView(source.number, source.number in cited, result, source.number <= followed)
+            SourceView(
+                source.number, source.number in cited, result, source.number <= followed.count
+            )
             for source, result in zip(numbered, results, strict=True)
         )
         result = AnswerResult(
@@ -207,7 +217,7 @@ class Service:
             model=answer.model,
             input_tokens=answer.input_tokens,
             output_tokens=answer.output_tokens,
-            cost=answering.cost(answer.input_tokens, answer.output_tokens),
+            cost=answer.cost,
         )
         return result, stages
 
@@ -389,15 +399,11 @@ class _TimedReranker:
         return self._lazy.score(query, texts)
 
 
-def _default_answerer(settings: Settings) -> Answerer | None:
-    key = settings.anthropic_api_key
-    if key is None or not key.get_secret_value():
+def _answerer_for(model: llm.ChatModel | None) -> Answerer | None:
+    if model is None:
         return None
-    client = anthropic.Anthropic(api_key=key.get_secret_value())
 
-    def answer(question: str, sources: Sequence[Source], chain: int) -> Answer:
-        return answer_question(
-            question, sources, client=client, model=settings.answer_model, chain=chain
-        )
+    def answer(question: str, sources: Sequence[Source], followed: Followed) -> Answer:
+        return answer_question(question, sources, model=model, followed=followed)
 
     return answer

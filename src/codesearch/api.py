@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.types import Scope
 
-from codesearch import __version__, answering
+from codesearch import __version__, llm
 from codesearch.config import get_settings
 from codesearch.health import Check, run_checks, service_checks
 from codesearch.search import wants_code_only
@@ -58,6 +58,9 @@ class Backend(Protocol):
 
     @property
     def can_answer(self) -> bool: ...
+
+    @property
+    def answer_local(self) -> bool: ...
     @property
     def answer_model(self) -> str: ...
     def repositories(self) -> list[Repository]: ...
@@ -106,6 +109,8 @@ class Info(BaseModel):
     can_answer: bool
     """False when no API key is set: the page then disables asking."""
     answer_model: str
+    answer_local: bool
+    """The model runs on hardware of ours: an answer is free, and takes minutes on a CPU."""
     typical_answer_cost_usd: float
 
 
@@ -297,7 +302,8 @@ def create_app(
             ],
             can_answer=current.can_answer,
             answer_model=current.answer_model,
-            typical_answer_cost_usd=answering.TYPICAL_COST,
+            answer_local=current.answer_local,
+            typical_answer_cost_usd=0.0 if current.answer_local else llm.CLAUDE_TYPICAL_COST,
         )
 
     @app.post("/api/search")

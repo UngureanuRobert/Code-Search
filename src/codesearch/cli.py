@@ -18,8 +18,10 @@ from codesearch.languages import detect_language
 
 if TYPE_CHECKING:
     from codesearch.answering import Source
+    from codesearch.evaluation import Chain, ChainResult, ChainTargets
+    from codesearch.llm import ChatModel
     from codesearch.models import LocalEmbedder
-    from codesearch.search import HistorySearcher, Searcher
+    from codesearch.search import Followed, HistorySearcher, Searcher
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -301,26 +303,20 @@ def ask(
     typer.echo(_answer(question, numbered, followed))
 
 
-def _answer(question: str, numbered: Sequence[Source], chain: int = 0) -> str:
+def _answer(question: str, numbered: Sequence[Source], followed: Followed | None = None) -> str:
     """Ask the model and format its answer with the sources it cites.
 
-    ``chain`` is how many of the first sources are steps of a chain of calls.
+    ``followed`` says which of the first sources came from following calls.
     """
-    import anthropic
+    from codesearch import llm
+    from codesearch.answering import answer_question
+    from codesearch.search import Followed
 
-    from codesearch.answering import answer_question, explain_failure
-    from codesearch.config import get_settings
-
-    settings = get_settings()
-    key = settings.anthropic_api_key
+    model = _answer_model()
     try:
-        # Without a key in the settings, the SDK looks for credentials on its own.
-        client = anthropic.Anthropic(api_key=key.get_secret_value() if key else None)
-        answer = answer_question(
-            question, numbered, client=client, model=settings.answer_model, chain=chain
-        )
-    except anthropic.AnthropicError as error:
-        _fail(explain_failure(error))
+        answer = answer_question(question, numbered, model=model, followed=followed or Followed())
+    except llm.ModelError as error:
+        _fail(str(error))
 
     lines = [answer.text, ""]
     if not answer.answered:
@@ -489,25 +485,21 @@ def evaluate_answer_quality(
         Path, typer.Option(help="Report file; a .jsonl with every record goes next to it.")
     ],
     sources: Annotated[int, typer.Option(min=1, max=20)] = 8,
+    resume: Annotated[
+        bool, typer.Option(help="Keep the answers an interrupted run already recorded.")
+    ] = True,
 ) -> None:
     """Have the model answer every question of a benchmark and check what it cites.
 
-    This calls the paid API once per question.
+    This asks the answer model once per question: paid with Claude, slow with
+    a local model. A run that was interrupted continues where it stopped.
     """
     import dataclasses
+    import gc
     import json
 
-    import anthropic
-
-    from codesearch import store
-    from codesearch.answering import (
-        INPUT_PRICE,
-        OUTPUT_PRICE,
-        Answer,
-        answer_question,
-        number_sources,
-    )
-    from codesearch.config import get_settings
+    from codesearch import llm, store
+    from codesearch.answering import Answer, answer_question, number_sources
     from codesearch.evaluation import (
         AnswerRecord,
         evaluate_answers,
@@ -515,56 +507,73 @@ def evaluate_answer_quality(
         render_answer_report,
         resolve_targets,
     )
+    from codesearch.search import Followed
 
-    settings = get_settings()
+    model = _answer_model()
     questions = load_questions(benchmark)
+    log_path = output.with_suffix(".jsonl")
+    # What an earlier run of the same benchmark with the same model already
+    # answered is kept: an hour of answers must not be lost to a closed window.
+    done: list[AnswerRecord] = []
+    if resume and log_path.exists():
+        known = {question.id for question in questions}
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            fields = json.loads(line)
+            if fields["id"] in known and fields.get("model") == model.name:
+                done.append(AnswerRecord(**{**fields, "cited": tuple(fields["cited"])}))
+    answered = {record.id for record in done}
+    pending = [question for question in questions if question.id not in answered]
+    typer.echo(f"{len(done)} answers kept from an earlier run, {len(pending)} to ask")
+
     searcher = _open_searcher(name, with_reranker=True)
     engine = store.get_engine()
     with engine.connect() as connection:
         snapshot = store.find_snapshot(connection, name)
         assert snapshot is not None
         targets = {q.id: resolve_targets(connection, snapshot.id, q) for q in questions}
-    key = settings.anthropic_api_key
-    client = anthropic.Anthropic(api_key=key.get_secret_value() if key else None)
 
-    chains: dict[str, int] = {}
-
-    def retrieve(question: str) -> list[Source]:
-        # The same sources `ask` gives the model, chain of calls included.
-        hits, chains[question] = searcher.sources(question, sources)
+    # Every question's sources are gathered first and the answers asked for
+    # afterwards, so that the search models and a local answer model are never
+    # in memory together: on a laptop the two do not fit.
+    chains: dict[str, Followed] = {}
+    gathered: dict[str, list[Source]] = {}
+    for question in pending:
+        # The same sources `ask` gives the model, calls followed included.
+        hits, chains[question.text] = searcher.sources(question.text, sources)
         with engine.connect() as connection:
             rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
-        return number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
+        texts = [str(rows[hit.chunk_id]["text"]) for hit in hits]
+        gathered[question.text] = number_sources(hits, texts)
+    typer.echo(f"sources gathered for {len(gathered)} questions; asking {model.name}")
+    del searcher
+    gc.collect()
 
     def answer(question: str, given: Sequence[Source]) -> Answer:
         try:
-            return answer_question(
-                question,
-                given,
-                client=client,
-                model=settings.answer_model,
-                chain=chains.get(question, 0),
-            )
-        except anthropic.APIError as error:
-            # One failed call must not lose an hour of paid work: record it and go on.
-            return Answer(f"API error: {type(error).__name__}", False, (), (), "-", 0, 0)
+            followed = chains.get(question, Followed())
+            return answer_question(question, given, model=model, followed=followed)
+        except llm.ModelError as error:
+            # One failed call must not lose an hour of work: record it and go on.
+            return Answer(f"model error: {error}", False, (), (), "-", 0, 0)
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.with_suffix(".jsonl").open("w", encoding="utf-8") as log:
+    with log_path.open("a" if done else "w", encoding="utf-8") as log:
 
         def keep(record: AnswerRecord) -> None:
-            log.write(json.dumps(dataclasses.asdict(record)) + "\n")
+            log.write(json.dumps({**dataclasses.asdict(record), "model": model.name}) + "\n")
             log.flush()
             state = "cited correctly" if record.cited_correctly else "NOT cited correctly"
             typer.echo(f"{record.id}: {state}")
 
-        records = evaluate_answers(questions, targets, retrieve, answer, keep)
+        records = done + evaluate_answers(pending, targets, gathered.__getitem__, answer, keep)
 
+    order = {question.id: position for position, question in enumerate(questions)}
+    records.sort(key=lambda record: order[record.id])
     report = render_answer_report(
-        f"Answers for {name} at {snapshot.commit_sha[:12]} ({settings.answer_model})",
+        f"Answers for {name} at {snapshot.commit_sha[:12]} ({model.name})",
         records,
-        input_price=INPUT_PRICE,
-        output_price=OUTPUT_PRICE,
+        input_price=model.cost(1_000_000, 0),
+        output_price=model.cost(0, 1_000_000),
     )
     typer.echo("\n" + report)
     output.write_text(report, encoding="utf-8")
@@ -678,22 +687,118 @@ def evaluate_chains_benchmark(
         int, typer.Option(min=3, max=20, help="How many sources an answer is written from.")
     ] = 8,
     output: Annotated[Path | None, typer.Option(help="Write the report to this file.")] = None,
+    answers: Annotated[
+        bool,
+        typer.Option(
+            "--answers",
+            help="Also have the answer model answer every question, and check what it cites. "
+            "Needs --output; a run that was interrupted continues where it stopped.",
+        ),
+    ] = False,
 ) -> None:
     """Measure whether the sources of an answer hold the calls a question asks about."""
-    from codesearch import store
+    import dataclasses
+    import gc
+    import json
+
+    from codesearch import llm
+    from codesearch.answering import answer_question
     from codesearch.evaluation import (
-        Search,
-        evaluate_chains,
+        ChainAnswer,
+        chain_coverage,
         load_chains,
+        render_chain_answers,
         render_chain_records,
         render_chain_report,
-        resolve_chain_targets,
     )
+
+    if answers and output is None:
+        _fail("--answers needs --output, to keep the answers as they are written")
+    chains = load_chains(benchmark)
+    model = _answer_model() if answers else None
+    done: list[ChainAnswer] = []
+    log_path = Path()
+    if model is not None and output is not None:
+        slug = model.name.replace(":", "-")
+        log_path = output.with_name(f"{output.stem}-answers-{slug}.jsonl")
+        if log_path.exists():
+            known = {chain.id for chain in chains}
+            for line in log_path.read_text(encoding="utf-8").splitlines():
+                fields = json.loads(line)
+                if fields["id"] in known:
+                    done.append(ChainAnswer(**fields))
+    kept = {record.id for record in done}
+    pending = [chain for chain in chains if model is not None and chain.id not in kept]
+
+    # The search models are used and let go of inside this call. What each
+    # answer is written from is gathered there too, before the answer model is
+    # loaded: on a laptop the two do not fit in memory together.
+    commit, targets, results, given = _search_chains(name, chains, sources, pending)
+    gc.collect()
+    report = render_chain_report(
+        f"Chains of calls in {name} at {commit[:12]}", chains, sources, results
+    )
+    typer.echo("\n" + report)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        output.with_suffix(".jsonl").write_text(
+            render_chain_records(chains, results), encoding="utf-8"
+        )
+    if model is None or output is None:
+        return
+
+    typer.echo(f"{len(done)} answers kept from an earlier run, {len(pending)} to ask {model.name}")
+    records = list(done)
+    with log_path.open("a" if done else "w", encoding="utf-8") as log:
+        for chain in pending:
+            numbered, followed = given[chain.id]
+            try:
+                answer = answer_question(chain.text, numbered, model=model, followed=followed)
+            except llm.ModelError as error:
+                typer.echo(f"{chain.id}: {error}")
+                continue  # asked again by the next run
+            record = ChainAnswer(
+                id=chain.id,
+                category=chain.category,
+                given=chain_coverage([source.hit for source in numbered], targets[chain.id]),
+                answered=answer.answered,
+                cited=chain_coverage(
+                    [source.hit for source in answer.citations], targets[chain.id]
+                ),
+                model=model.name,
+                input_tokens=answer.input_tokens,
+                output_tokens=answer.output_tokens,
+                text=answer.text,
+            )
+            records.append(record)
+            log.write(json.dumps(dataclasses.asdict(record)) + "\n")
+            log.flush()
+            typer.echo(f"{chain.id}: cites {record.cited:.0%} of what it needs")
+    order = {chain.id: position for position, chain in enumerate(chains)}
+    records.sort(key=lambda record: order[record.id])
+    section = render_chain_answers(model.name, records)
+    typer.echo("\n" + section)
+    log_path.with_suffix(".md").write_text(section, encoding="utf-8")
+
+
+def _search_chains(
+    name: str, chains: Sequence[Chain], sources: int, to_answer: Sequence[Chain]
+) -> tuple[
+    str,
+    dict[str, ChainTargets],
+    dict[str, ChainResult],
+    dict[str, tuple[list[Source], Followed]],
+]:
+    """Measure the sources of every chain question, and gather those of the ones to answer."""
+    from codesearch import store
+    from codesearch.answering import number_sources
+    from codesearch.evaluation import Search, evaluate_chains, resolve_chain_targets
     from codesearch.search import Hit
 
-    chains = load_chains(benchmark)
     searcher = _open_searcher(name, with_reranker=True)
-    with store.get_engine().connect() as connection:
+    engine = store.get_engine()
+    with engine.connect() as connection:
         snapshot = store.find_snapshot(connection, name)
         assert snapshot is not None
         try:
@@ -711,20 +816,19 @@ def evaluate_chains_benchmark(
 
     modes: dict[str, Search] = {
         "search": search,
-        "search, then the calls between what the question names": lambda text: searcher.with_calls(
-            text, search(text), sources
-        )[0],
+        "search, then the calls from or between what the question names": lambda text: (
+            searcher.with_calls(text, search(text), sources)[0]
+        ),
     }
     results = evaluate_chains(chains, targets, modes, echo=typer.echo)
-    title = f"Chains of calls in {name} at {snapshot.commit_sha[:12]}"
-    report = render_chain_report(title, chains, sources, results)
-    typer.echo("\n" + report)
-    if output is not None:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
-        output.with_suffix(".jsonl").write_text(
-            render_chain_records(chains, results), encoding="utf-8"
-        )
+    given = {}
+    for chain in to_answer:
+        hits, followed = searcher.with_calls(chain.text, search(chain.text), sources)
+        with engine.connect() as connection:
+            rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
+        texts = [str(rows[hit.chunk_id]["text"]) for hit in hits]
+        given[chain.id] = (number_sources(hits, texts), followed)
+    return snapshot.commit_sha, targets, results, given
 
 
 @app.command("eval-history")
@@ -938,6 +1042,17 @@ def _load_embedder(model: str) -> LocalEmbedder:
         _fail(str(error))
     typer.echo(f"the model runs on: {embedder.device}")
     return embedder
+
+
+def _answer_model() -> ChatModel:
+    """The model the settings choose for answers, or stop with what is missing."""
+    from codesearch import llm
+    from codesearch.config import get_settings
+
+    model = llm.from_settings(get_settings())
+    if model is None:
+        _fail("answers need ANTHROPIC_API_KEY to be set, or CODESEARCH_ANSWER_PROVIDER=ollama")
+    return model
 
 
 def _fail(message: str) -> NoReturn:

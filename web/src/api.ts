@@ -29,6 +29,8 @@ export interface Info {
   /** False when the server has no API key: asking is then switched off. */
   can_answer: boolean;
   answer_model: string;
+  /** The model runs on the server's own hardware: free, and slow without a GPU. */
+  answer_local: boolean;
   typical_answer_cost_usd: number;
 }
 

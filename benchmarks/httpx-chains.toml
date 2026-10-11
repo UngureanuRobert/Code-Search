@@ -10,6 +10,12 @@
 #
 # Of the 136 pairs with one function in between and the 180 with two,
 # 40 and 20 were taken at even intervals; none was picked or dropped by hand.
+#
+# A question of the third kind names one function and asks what it calls.
+# `paths` then holds the functions it calls, and the question counts as
+# answered when the sources hold the function and all of them. Of the 31
+# functions that call two to five others, at least one in another file,
+# 30 were taken the same way.
 
 [[chain]]
 id = "chain-001"
@@ -490,4 +496,214 @@ text = "How does a call to `Response.iter_bytes` end up calling `SyncByteStream.
 start = "httpx/_models.py::Response.iter_bytes"
 end = "httpx/_types.py::SyncByteStream.close"
 paths = [["httpx/_models.py::Response.iter_raw", "httpx/_models.py::Response.close"]]
+
+[[chain]]
+id = "chain-061"
+category = "what it calls"
+text = "What happens when `Auth.async_auth_flow` is called? Which functions does it call?"
+start = "httpx/_auth.py::Auth.async_auth_flow"
+paths = [["httpx/_auth.py::Auth.auth_flow", "httpx/_models.py::Request.aread"]]
+
+[[chain]]
+id = "chain-062"
+category = "what it calls"
+text = "What happens when `Auth.sync_auth_flow` is called? Which functions does it call?"
+start = "httpx/_auth.py::Auth.sync_auth_flow"
+paths = [["httpx/_auth.py::Auth.auth_flow", "httpx/_models.py::Request.read"]]
+
+[[chain]]
+id = "chain-063"
+category = "what it calls"
+text = "What happens when `AsyncClient._send_handling_auth` is called? Which functions does it call?"
+start = "httpx/_client.py::AsyncClient._send_handling_auth"
+paths = [["httpx/_auth.py::Auth.async_auth_flow", "httpx/_client.py::AsyncClient._send_handling_redirects", "httpx/_models.py::Response.aclose", "httpx/_models.py::Response.aread"]]
+
+[[chain]]
+id = "chain-064"
+category = "what it calls"
+text = "What happens when `AsyncClient._send_handling_redirects` is called? Which functions does it call?"
+start = "httpx/_client.py::AsyncClient._send_handling_redirects"
+paths = [["httpx/_client.py::AsyncClient._send_single_request", "httpx/_client.py::BaseClient._build_redirect_request", "httpx/_models.py::Response.aclose", "httpx/_models.py::Response.aread"]]
+
+[[chain]]
+id = "chain-065"
+category = "what it calls"
+text = "What happens when `AsyncClient._send_single_request` is called? Which functions does it call?"
+start = "httpx/_client.py::AsyncClient._send_single_request"
+paths = [["httpx/_client.py::AsyncClient._transport_for_url", "httpx/_exceptions.py::request_context", "httpx/_models.py::Cookies.extract_cookies", "httpx/_transports/base.py::AsyncBaseTransport.handle_async_request"]]
+
+[[chain]]
+id = "chain-066"
+category = "what it calls"
+text = "What happens when `AsyncClient.send` is called? Which functions does it call?"
+start = "httpx/_client.py::AsyncClient.send"
+paths = [["httpx/_client.py::AsyncClient._send_handling_auth", "httpx/_client.py::BaseClient._build_request_auth", "httpx/_client.py::BaseClient._set_timeout", "httpx/_models.py::Response.aclose", "httpx/_models.py::Response.aread"]]
+
+[[chain]]
+id = "chain-067"
+category = "what it calls"
+text = "What happens when `AsyncClient.stream` is called? Which functions does it call?"
+start = "httpx/_client.py::AsyncClient.stream"
+paths = [["httpx/_client.py::AsyncClient.send", "httpx/_client.py::BaseClient.build_request", "httpx/_models.py::Response.aclose"]]
+
+[[chain]]
+id = "chain-068"
+category = "what it calls"
+text = "What happens when `BaseClient._redirect_url` is called? Which functions does it call?"
+start = "httpx/_client.py::BaseClient._redirect_url"
+paths = [["httpx/_urls.py::URL.copy_with", "httpx/_urls.py::URL.join"]]
+
+[[chain]]
+id = "chain-069"
+category = "what it calls"
+text = "What happens when `BaseClient.build_request` is called? Which functions does it call?"
+start = "httpx/_client.py::BaseClient.build_request"
+paths = [["httpx/_client.py::BaseClient._merge_cookies", "httpx/_client.py::BaseClient._merge_headers", "httpx/_client.py::BaseClient._merge_queryparams", "httpx/_client.py::BaseClient._merge_url", "httpx/_config.py::Timeout.as_dict"]]
+
+[[chain]]
+id = "chain-070"
+category = "what it calls"
+text = "What happens when `Client._send_handling_auth` is called? Which functions does it call?"
+start = "httpx/_client.py::Client._send_handling_auth"
+paths = [["httpx/_auth.py::Auth.sync_auth_flow", "httpx/_client.py::Client._send_handling_redirects", "httpx/_models.py::Response.close", "httpx/_models.py::Response.read"]]
+
+[[chain]]
+id = "chain-071"
+category = "what it calls"
+text = "What happens when `Client._send_handling_redirects` is called? Which functions does it call?"
+start = "httpx/_client.py::Client._send_handling_redirects"
+paths = [["httpx/_client.py::BaseClient._build_redirect_request", "httpx/_client.py::Client._send_single_request", "httpx/_models.py::Response.close", "httpx/_models.py::Response.read"]]
+
+[[chain]]
+id = "chain-072"
+category = "what it calls"
+text = "What happens when `Client._send_single_request` is called? Which functions does it call?"
+start = "httpx/_client.py::Client._send_single_request"
+paths = [["httpx/_client.py::Client._transport_for_url", "httpx/_exceptions.py::request_context", "httpx/_models.py::Cookies.extract_cookies", "httpx/_transports/base.py::BaseTransport.handle_request"]]
+
+[[chain]]
+id = "chain-073"
+category = "what it calls"
+text = "What happens when `Client.send` is called? Which functions does it call?"
+start = "httpx/_client.py::Client.send"
+paths = [["httpx/_client.py::BaseClient._build_request_auth", "httpx/_client.py::BaseClient._set_timeout", "httpx/_client.py::Client._send_handling_auth", "httpx/_models.py::Response.close", "httpx/_models.py::Response.read"]]
+
+[[chain]]
+id = "chain-074"
+category = "what it calls"
+text = "What happens when `Client.stream` is called? Which functions does it call?"
+start = "httpx/_client.py::Client.stream"
+paths = [["httpx/_client.py::BaseClient.build_request", "httpx/_client.py::Client.send", "httpx/_models.py::Response.close"]]
+
+[[chain]]
+id = "chain-075"
+category = "what it calls"
+text = "What happens when `download_response` is called? Which functions does it call?"
+start = "httpx/_main.py::download_response"
+paths = [["httpx/_models.py::Headers.get", "httpx/_models.py::Response.iter_bytes"]]
+
+[[chain]]
+id = "chain-076"
+category = "what it calls"
+text = "What happens when `_main.main` is called? Which functions does it call?"
+start = "httpx/_main.py::main"
+paths = [["httpx/_client.py::Client.stream", "httpx/_main.py::download_response", "httpx/_main.py::print_response", "httpx/_models.py::Response.read"]]
+
+[[chain]]
+id = "chain-077"
+category = "what it calls"
+text = "What happens when `print_response` is called? Which functions does it call?"
+start = "httpx/_main.py::print_response"
+paths = [["httpx/_main.py::get_lexer_for_response", "httpx/_models.py::Response.json"]]
+
+[[chain]]
+id = "chain-078"
+category = "what it calls"
+text = "What happens when `Request.__init__` is called? Which functions does it call?"
+start = "httpx/_models.py::Request.__init__"
+paths = [["httpx/_content.py::encode_request", "httpx/_models.py::Headers.get", "httpx/_models.py::Request._prepare", "httpx/_models.py::Request.read", "httpx/_multipart.py::get_multipart_boundary_from_content_type"]]
+
+[[chain]]
+id = "chain-079"
+category = "what it calls"
+text = "What happens when `Response.__init__` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.__init__"
+paths = [["httpx/_content.py::encode_response", "httpx/_models.py::Response._prepare", "httpx/_models.py::Response.read"]]
+
+[[chain]]
+id = "chain-080"
+category = "what it calls"
+text = "What happens when `Response.aclose` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.aclose"
+paths = [["httpx/_exceptions.py::request_context", "httpx/_types.py::AsyncByteStream.aclose"]]
+
+[[chain]]
+id = "chain-081"
+category = "what it calls"
+text = "What happens when `Response.aiter_lines` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.aiter_lines"
+paths = [["httpx/_decoders.py::LineDecoder.decode", "httpx/_decoders.py::LineDecoder.flush", "httpx/_exceptions.py::request_context", "httpx/_models.py::Response.aiter_text"]]
+
+[[chain]]
+id = "chain-082"
+category = "what it calls"
+text = "What happens when `Response.aiter_raw` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.aiter_raw"
+paths = [["httpx/_decoders.py::ByteChunker.decode", "httpx/_decoders.py::ByteChunker.flush", "httpx/_exceptions.py::request_context", "httpx/_models.py::Response.aclose"]]
+
+[[chain]]
+id = "chain-083"
+category = "what it calls"
+text = "What happens when `Response.close` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.close"
+paths = [["httpx/_exceptions.py::request_context", "httpx/_types.py::SyncByteStream.close"]]
+
+[[chain]]
+id = "chain-084"
+category = "what it calls"
+text = "What happens when `Response.iter_lines` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.iter_lines"
+paths = [["httpx/_decoders.py::LineDecoder.decode", "httpx/_decoders.py::LineDecoder.flush", "httpx/_exceptions.py::request_context", "httpx/_models.py::Response.iter_text"]]
+
+[[chain]]
+id = "chain-085"
+category = "what it calls"
+text = "What happens when `Response.iter_raw` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.iter_raw"
+paths = [["httpx/_decoders.py::ByteChunker.decode", "httpx/_decoders.py::ByteChunker.flush", "httpx/_exceptions.py::request_context", "httpx/_models.py::Response.close"]]
+
+[[chain]]
+id = "chain-086"
+category = "what it calls"
+text = "What happens when `Response.text` is called? Which functions does it call?"
+start = "httpx/_models.py::Response.text"
+paths = [["httpx/_decoders.py::TextDecoder.decode", "httpx/_decoders.py::TextDecoder.flush"]]
+
+[[chain]]
+id = "chain-087"
+category = "what it calls"
+text = "What happens when `_obfuscate_sensitive_headers` is called? Which functions does it call?"
+start = "httpx/_models.py::_obfuscate_sensitive_headers"
+paths = [["httpx/_utils.py::to_bytes_or_str", "httpx/_utils.py::to_str"]]
+
+[[chain]]
+id = "chain-088"
+category = "what it calls"
+text = "What happens when `FileField.get_length` is called? Which functions does it call?"
+start = "httpx/_multipart.py::FileField.get_length"
+paths = [["httpx/_multipart.py::FileField.render_headers", "httpx/_utils.py::peek_filelike_length", "httpx/_utils.py::to_bytes"]]
+
+[[chain]]
+id = "chain-089"
+category = "what it calls"
+text = "What happens when `ASGITransport.handle_async_request` is called? Which functions does it call?"
+start = "httpx/_transports/asgi.py::ASGITransport.handle_async_request"
+paths = [["httpx/_transports/asgi.py::create_event", "httpx/_types.py::AsyncByteStream.__aiter__"]]
+
+[[chain]]
+id = "chain-090"
+category = "what it calls"
+text = "What happens when `QueryParams.add` is called? Which functions does it call?"
+start = "httpx/_urls.py::QueryParams.add"
+paths = [["httpx/_urls.py::QueryParams.get_list", "httpx/_utils.py::primitive_value_to_str"]]
 

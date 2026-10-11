@@ -1,0 +1,226 @@
+"""The language model that writes an answer.
+
+Two are supported behind one small interface: Claude through Anthropic's API,
+and any model served by Ollama on this machine or another. The rest of the
+code does not know which one it is talking to.
+
+Both are asked for JSON of a given shape and both enforce it while
+generating, so the caller never parses free text.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+import anthropic
+
+from codesearch.config import Settings
+
+# Thinking is on by default for Claude; a short answer still needs room for it.
+_CLAUDE_MAX_TOKENS = 16000
+# Dollars per million tokens for the default Claude model. Change both if the model changes.
+CLAUDE_INPUT_PRICE = 4.0
+CLAUDE_OUTPUT_PRICE = 20.0
+# What one answer cost on average over the 109 benchmark questions ($2.42 in all).
+CLAUDE_TYPICAL_COST = 0.022
+
+# A local model on a CPU reads a few dozen tokens a second: an answer takes minutes.
+_OLLAMA_TIMEOUT_SECONDS = 1800
+# Ollama cuts a prompt that does not fit its context window, silently and from
+# the start, which would remove the instructions. So the window is always set,
+# with room for the answer, and never left to the server's default.
+_OLLAMA_MIN_CONTEXT = 8192
+_OLLAMA_MAX_CONTEXT = 32768
+_OLLAMA_ANSWER_TOKENS = 2048
+# A rough figure for code and prose alike; only used to size the window.
+_CHARACTERS_PER_TOKEN = 3
+
+
+class ModelError(Exception):
+    """The model could not be asked. The message is fit to show to the person asking."""
+
+
+@dataclass(frozen=True, slots=True)
+class Reply:
+    data: Mapping[str, Any] | None
+    """The JSON the model wrote; None if it stopped before finishing or wrote something else."""
+    stopped: Literal["done", "refused", "cut"]
+    model: str
+    input_tokens: int
+    output_tokens: int
+
+
+class ChatModel(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def local(self) -> bool:
+        """Whether it runs on hardware of ours, which makes an answer free and slower."""
+        ...
+
+    def ask(self, system: str, prompt: str, schema: Mapping[str, Any]) -> Reply:
+        """One question, answered as JSON that fits ``schema``. Raises `ModelError`."""
+        ...
+
+    def cost(self, input_tokens: int, output_tokens: int) -> float:
+        """What a call of that size costs, in dollars."""
+        ...
+
+
+class ClaudeModel:
+    """Claude, through Anthropic's API."""
+
+    local = False
+
+    def __init__(self, client: anthropic.Anthropic, model: str) -> None:
+        self.name = model
+        self._client = client
+
+    def ask(self, system: str, prompt: str, schema: Mapping[str, Any]) -> Reply:
+        try:
+            response = self._client.beta.messages.create(
+                model=self.name,
+                max_tokens=_CLAUDE_MAX_TOKENS,
+                system=system,
+                messages=[{"role": "user", "content": prompt}],
+                output_config={"format": {"type": "json_schema", "schema": dict(schema)}},
+                # If the model's safety classifiers decline a request, retry it once on
+                # the fallback model inside the same call instead of failing the question.
+                betas=["server-side-fallback-2026-06-01"],
+                fallbacks=[{"model": "claude-opus-4-8"}],
+            )
+        except anthropic.AnthropicError as error:
+            raise ModelError(explain_claude_failure(error)) from error
+        usage = (response.usage.input_tokens, response.usage.output_tokens)
+        if response.stop_reason == "refusal":
+            return Reply(None, "refused", response.model, *usage)
+        if response.stop_reason == "max_tokens":
+            return Reply(None, "cut", response.model, *usage)
+        raw = next(block.text for block in response.content if block.type == "text")
+        return Reply(json.loads(raw), "done", response.model, *usage)
+
+    def cost(self, input_tokens: int, output_tokens: int) -> float:
+        return (input_tokens * CLAUDE_INPUT_PRICE + output_tokens * CLAUDE_OUTPUT_PRICE) / 1e6
+
+
+def explain_claude_failure(error: anthropic.AnthropicError) -> str:
+    """A message for the person asking; never the raw error, which can carry request details."""
+    if isinstance(error, anthropic.AuthenticationError):
+        return "the Anthropic API key is missing or not valid; set ANTHROPIC_API_KEY in .env"
+    if isinstance(error, anthropic.RateLimitError):
+        return "the Anthropic API is rate limiting this key; try again in a minute"
+    if isinstance(error, anthropic.APIStatusError):
+        return f"the Anthropic API returned an error (HTTP {error.status_code})"
+    if isinstance(error, anthropic.APIConnectionError):
+        return "could not reach the Anthropic API; check the network connection"
+    return "could not call the Anthropic API"
+
+
+# Sends a JSON body to a URL and returns the JSON reply.
+Post = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
+
+
+def post_json(url: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=_OLLAMA_TIMEOUT_SECONDS) as response:
+        reply: Mapping[str, Any] = json.load(response)
+    return reply
+
+
+class OllamaModel:
+    """A model served by Ollama: free, private, and as fast as the machine it runs on."""
+
+    local = True
+
+    def __init__(self, url: str, model: str, post: Post = post_json) -> None:
+        self.name = model
+        self._url = url.rstrip("/") + "/api/chat"
+        self._post = post
+
+    def ask(self, system: str, prompt: str, schema: Mapping[str, Any]) -> Reply:
+        body = {
+            "model": self.name,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "stream": False,
+            # The reply is constrained to the schema as it is generated.
+            "format": dict(schema),
+            # Models that think aloud first take several times longer on a CPU.
+            "think": False,
+            "options": {
+                "num_ctx": context_window(system, prompt),
+                "num_predict": _OLLAMA_ANSWER_TOKENS,
+                # The same question should get the same answer.
+                "temperature": 0,
+                "seed": 0,
+            },
+        }
+        try:
+            reply = self._post(self._url, body)
+        except urllib.error.HTTPError as error:
+            raise ModelError(self._explain(error)) from error
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            raise ModelError(
+                f"could not reach Ollama at {self._url.removesuffix('/api/chat')}; "
+                "start it with `ollama serve`"
+            ) from error
+        if reply.get("error"):
+            raise ModelError(f"Ollama could not answer: {str(reply['error'])[:200]}")
+        usage = (int(reply.get("prompt_eval_count", 0)), int(reply.get("eval_count", 0)))
+        model = str(reply.get("model") or self.name)
+        content = str(reply.get("message", {}).get("content", ""))
+        if not content and not usage[1]:
+            # What Ollama sends when the process running the model died, which
+            # on a small machine means it ran out of memory. Not an answer cut short.
+            raise ModelError(
+                f"Ollama returned nothing for {self.name}: the model probably ran out of "
+                "memory. Use a smaller one, or free some memory; Ollama's log says more"
+            )
+        if reply.get("done_reason") == "length":
+            return Reply(None, "cut", model, *usage)
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError:
+            return Reply(None, "cut", model, *usage)
+        return Reply(data if isinstance(data, dict) else None, "done", model, *usage)
+
+    def _explain(self, error: urllib.error.HTTPError) -> str:
+        if error.code == 404:
+            return f"Ollama does not have the model {self.name}; run `ollama pull {self.name}`"
+        return f"Ollama returned an error (HTTP {error.code})"
+
+    def cost(self, input_tokens: int, output_tokens: int) -> float:
+        return 0.0
+
+
+def context_window(system: str, prompt: str) -> int:
+    """A context window that holds the whole prompt and the answer, in tokens."""
+    needed = (len(system) + len(prompt)) // _CHARACTERS_PER_TOKEN + _OLLAMA_ANSWER_TOKENS
+    window = _OLLAMA_MIN_CONTEXT
+    while window < needed and window < _OLLAMA_MAX_CONTEXT:
+        window *= 2
+    return window
+
+
+def from_settings(settings: Settings) -> ChatModel | None:
+    """The model the settings choose; None if it is Claude and there is no key."""
+    if settings.answer_provider == "ollama":
+        return OllamaModel(settings.ollama_url, settings.ollama_model)
+    key = settings.anthropic_api_key
+    if key is None or not key.get_secret_value():
+        return None
+    client = anthropic.Anthropic(api_key=key.get_secret_value())
+    return ClaudeModel(client, settings.answer_model)

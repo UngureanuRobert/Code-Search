@@ -356,6 +356,21 @@ def load_calls(connection: Connection, snapshot_id: int) -> list[Row]:
     return [row._asdict() for row in result]
 
 
+def calls_of(connection: Connection, snapshot_id: int, path: str, qualname: str) -> list[Row]:
+    """What one definition calls, each callee once, in the order of its first call."""
+    result = connection.execute(
+        text(
+            "SELECT target_path, target_qualname, min(line) AS line FROM edges "
+            "WHERE snapshot_id = :snapshot AND source_path = :path AND source_qualname = :qualname "
+            "AND kind = 'call' AND confidence <> 'name' "
+            "AND (target_path, target_qualname) <> (source_path, source_qualname) "
+            "GROUP BY target_path, target_qualname ORDER BY min(line), target_path, target_qualname"
+        ),
+        {"snapshot": snapshot_id, "path": path, "qualname": qualname},
+    )
+    return [row._asdict() for row in result]
+
+
 def chunk_at(connection: Connection, snapshot_id: int, path: str, line: int) -> Row | None:
     """The chunk that holds a line of a file, as a search result would describe it."""
     row = connection.execute(

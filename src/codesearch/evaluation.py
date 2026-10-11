@@ -127,7 +127,11 @@ def evaluate(
 
 @dataclass(frozen=True, slots=True)
 class Chain:
-    """A question that names two definitions, and the calls that lead from one to the other."""
+    """A question that names definitions, and the calls an answer to it has to show.
+
+    Either two definitions and the ways from the first to the second, or one
+    definition (``end`` is then empty) and, as its single path, what it calls.
+    """
 
     id: str
     category: str
@@ -161,7 +165,7 @@ def load_chains(path: Path) -> list[Chain]:
             item["category"],
             item["text"],
             item["start"],
-            item["end"],
+            item.get("end", ""),
             tuple(tuple(way) for way in item["paths"]),
         )
         for item in data["chain"]
@@ -243,6 +247,61 @@ def render_chain_report(
         lines.append(f"| {name} | {result.complete:.1%} | {result.links:.1%} | {cells} |")
     listed = ", ".join(f"{count} {category}" for category, count in counts.items())
     lines += ["", f"Whole chains by how many functions lie between the two named: {listed}."]
+    return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True, slots=True)
+class ChainAnswer:
+    """How one question about calls fared once a model wrote the answer."""
+
+    id: str
+    category: str
+    given: float
+    """Share of the definitions the answer needs that were among its sources."""
+    answered: bool
+    cited: float
+    """Share of them that the answer cites."""
+    model: str
+    input_tokens: int
+    output_tokens: int
+    text: str = ""
+
+
+def render_chain_answers(model: str, records: Sequence[ChainAnswer]) -> str:
+    """What the answers did with the chains they were given, as a Markdown section."""
+    categories = list(dict.fromkeys(record.category for record in records))
+
+    def row(name: str, value: Callable[[Sequence[ChainAnswer]], str]) -> str:
+        groups = [[r for r in records if r.category == category] for category in categories]
+        return (
+            f"| {name} | {value(records)} | " + " | ".join(value(group) for group in groups) + " |"
+        )
+
+    given = [record for record in records if record.given == 1.0]
+    lines = [
+        f"## Answers written by {model}",
+        "",
+        f"{len(records)} questions; for {len(given)} of them the sources held everything needed.",
+        "",
+        "| | All | " + " | ".join(categories) + " |",
+        "|---|---:|" + "---:|" * len(categories),
+        row("Answered", lambda group: _share(sum(r.answered for r in group), len(group))),
+        row(
+            "Cites everything an answer needs",
+            lambda group: _share(sum(r.cited == 1.0 for r in group), len(group)),
+        ),
+        row(
+            "Of what an answer needs, cited on average",
+            lambda group: f"{sum(r.cited for r in group) / len(group):.1%}" if group else "n/a",
+        ),
+        row(
+            "When the sources held it all: cites it all",
+            lambda group: _share(
+                sum(r.cited == 1.0 for r in group if r.given == 1.0),
+                sum(r.given == 1.0 for r in group),
+            ),
+        ),
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -436,6 +495,8 @@ class AnswerRecord:
     text: str = ""
     """The answer itself, kept so that it can be re-examined without paying for it again."""
     cited: tuple[int, ...] = ()
+    model: str = ""
+    """Which model wrote it, as recorded with the answer; empty in a record just made."""
 
 
 def evaluate_answers(

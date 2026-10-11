@@ -2,46 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-import anthropic
+from codesearch.llm import ChatModel
+from codesearch.search import Followed, Hit
 
-from codesearch.search import Hit
-
-# Thinking is on by default for this model; a short answer still needs room for it.
-_MAX_TOKENS = 16000
 # A citation marker is `[3]` in prose. The same characters also occur in code
 # the answer quotes (`parts[0]`), which must not be read as a citation: code
 # spans are removed first, and a marker glued to a name or a call is ignored.
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _MARKER = re.compile(r"(?<![\w)])\[(\d+)\]")
-
-# Dollars per million tokens for the default answer model. Change both if the model changes.
-INPUT_PRICE = 4.0
-OUTPUT_PRICE = 20.0
-# What one answer cost on average over the 109 benchmark questions ($2.42 in all).
-TYPICAL_COST = 0.022
-
-
-def cost(input_tokens: int, output_tokens: int) -> float:
-    """What a call cost, in dollars."""
-    return (input_tokens * INPUT_PRICE + output_tokens * OUTPUT_PRICE) / 1_000_000
-
-
-def explain_failure(error: anthropic.AnthropicError) -> str:
-    """A message for the person asking; never the raw error, which can carry request details."""
-    if isinstance(error, anthropic.AuthenticationError):
-        return "the Anthropic API key is missing or not valid; set ANTHROPIC_API_KEY in .env"
-    if isinstance(error, anthropic.RateLimitError):
-        return "the Anthropic API is rate limiting this key; try again in a minute"
-    if isinstance(error, anthropic.APIStatusError):
-        return f"the Anthropic API returned an error (HTTP {error.status_code})"
-    if isinstance(error, anthropic.APIConnectionError):
-        return "could not reach the Anthropic API; check the network connection"
-    return "could not call the Anthropic API"
+_NOTHING_FOLLOWED = Followed()
 
 
 SYSTEM_PROMPT = """\
@@ -100,6 +73,8 @@ class Answer:
     model: str
     input_tokens: int
     output_tokens: int
+    cost: float = 0.0
+    """Dollars this answer cost; nothing for a model that runs on hardware of ours."""
 
 
 def number_sources(hits: Sequence[Hit], texts: Sequence[str]) -> list[Source]:
@@ -109,19 +84,27 @@ def number_sources(hits: Sequence[Hit], texts: Sequence[str]) -> list[Source]:
     ]
 
 
-def build_prompt(question: str, sources: Sequence[Source], chain: int = 0) -> str:
+def build_prompt(
+    question: str, sources: Sequence[Source], followed: Followed = _NOTHING_FOLLOWED
+) -> str:
     """The sources and the question, as the model reads them.
 
-    ``chain`` says how many of the first sources are consecutive steps of a
-    chain of calls. The model is told, because their order is then a fact
-    about the code and not a ranking.
+    ``followed`` says how many of the first sources came from the call graph
+    and how they are laid out. The model is told, because their order is then
+    a fact about the code and not a ranking.
     """
     parts = []
-    if chain > 1:
+    if followed.count > 1 and followed.layout == "chain":
         parts.append(
-            f"Sources 1 to {chain} are consecutive steps of a chain of calls found in the "
-            "repository's call graph, in order: each calls the next. The other sources are "
+            f"Sources 1 to {followed.count} are consecutive steps of a chain of calls found in "
+            "the repository's call graph, in order: each calls the next. The other sources are "
             "search results.\n"
+        )
+    elif followed.count > 1 and followed.layout == "calls":
+        parts.append(
+            f"Source 1 is the function the question names. Sources 2 to {followed.count} are "
+            "functions it calls, in the order of the calls, found in the repository's call "
+            "graph. The other sources are search results.\n"
         )
     for source in sources:
         location = f"{source.hit.path}, lines {source.hit.start_line}-{source.hit.end_line}"
@@ -153,36 +136,23 @@ def answer_question(
     question: str,
     sources: Sequence[Source],
     *,
-    client: anthropic.Anthropic,
-    model: str,
-    chain: int = 0,
+    model: ChatModel,
+    followed: Followed = _NOTHING_FOLLOWED,
 ) -> Answer:
     """Ask the model to answer ``question`` from ``sources`` and validate what it cites."""
-    response = client.beta.messages.create(
-        model=model,
-        max_tokens=_MAX_TOKENS,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": build_prompt(question, sources, chain)}],
-        output_config={"format": {"type": "json_schema", "schema": _SCHEMA}},
-        # If the model's safety classifiers decline a request, retry it once on
-        # the fallback model inside the same call instead of failing the question.
-        betas=["server-side-fallback-2026-06-01"],
-        fallbacks=[{"model": "claude-opus-4-8"}],
-    )
-    usage = (response.usage.input_tokens, response.usage.output_tokens)
-    if response.stop_reason == "refusal":
-        return Answer(
-            "The model declined to answer this question.", False, (), (), response.model, *usage
-        )
-    if response.stop_reason == "max_tokens":
-        return Answer(
-            "The answer was cut off before it was complete.", False, (), (), response.model, *usage
-        )
+    reply = model.ask(SYSTEM_PROMPT, build_prompt(question, sources, followed), _SCHEMA)
+    usage = (reply.input_tokens, reply.output_tokens)
+    spent = model.cost(*usage)
+    if reply.stopped == "refused":
+        text = "The model declined to answer this question."
+        return Answer(text, False, (), (), reply.model, *usage, spent)
+    if reply.data is None:
+        text = "The answer was cut off before it was complete."
+        return Answer(text, False, (), (), reply.model, *usage, spent)
 
-    raw = next(block.text for block in response.content if block.type == "text")
-    data = json.loads(raw)
-    text = str(data["answer"])
-    valid, rejected = check_citations(text, data["citations"], sources)
+    text = str(reply.data.get("answer", ""))
+    listed = [number for number in reply.data.get("citations", ()) if isinstance(number, int)]
+    valid, rejected = check_citations(text, listed, sources)
     # An answer that cites nothing checkable is not an answer the reader can verify.
-    answered = bool(data["answered"]) and bool(valid)
-    return Answer(text, answered, valid, rejected, response.model, *usage)
+    answered = bool(reply.data.get("answered")) and bool(valid)
+    return Answer(text, answered, valid, rejected, reply.model, *usage, spent)

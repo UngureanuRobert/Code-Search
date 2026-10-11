@@ -13,6 +13,7 @@ const INFO: Info = {
   ],
   can_answer: true,
   answer_model: "claude-test",
+  answer_local: false,
   typical_answer_cost_usd: 0.022,
 };
 
@@ -210,6 +211,20 @@ describe("the page", () => {
     expect(within(panel).getByText("[2] on the call path")).toBeTruthy();
     expect(within(panel).getByText("[3]")).toBeTruthy();
     expect(within(panel).getByText(/names two definitions that calls lead between/)).toBeTruthy();
+  });
+
+  it("says that a local model is free and slow, and asks without quoting a price", async () => {
+    const local = { ...INFO, answer_model: "qwen3.5:4b", answer_local: true, typical_answer_cost_usd: 0 };
+    serve({ "/api/ask": { ...ANSWER, model: "qwen3.5:4b", cost_usd: 0 } }, local);
+    render(<App />);
+    const { user, panel } = await open("Ask");
+
+    expect(within(panel).getByText(/running on the server itself/)).toBeTruthy();
+    expect(within(panel).queryByText(/paid Anthropic API/)).toBeNull();
+    await user.type(within(panel).getByRole("textbox"), "How is a request sent?");
+    await user.click(within(panel).getByRole("button", { name: "Ask (free)" }));
+
+    expect(await within(panel).findByText("[1] cited")).toBeTruthy();
   });
 
   it("switches asking off when the server has no API key", async () => {

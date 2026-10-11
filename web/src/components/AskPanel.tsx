@@ -93,16 +93,21 @@ export function AskPanel({ repo, info }: { repo: string; info: Info }) {
 
   return (
     <>
-      {info.can_answer ? (
+      {!info.can_answer ? (
+        <p className="notice">
+          Asking is switched off: the server has no <code>ANTHROPIC_API_KEY</code> and is not set
+          to use a local model. Search, impact and history work without either.
+        </p>
+      ) : info.answer_local ? (
+        <p className="notice">
+          Answers are written by <code>{info.answer_model}</code>, running on the server itself:
+          free, and nothing leaves the machine. Without a GPU an answer takes a few minutes.
+        </p>
+      ) : (
         <p className="notice cost">
           Each question calls <code>{info.answer_model}</code> through the paid Anthropic API:
           about {price} per question, billed to the key in the server's <code>.env</code>. The
           key never reaches this page.
-        </p>
-      ) : (
-        <p className="notice">
-          Asking is switched off: the server has no <code>ANTHROPIC_API_KEY</code>. Search,
-          impact and history work without one.
         </p>
       )}
       <QueryForm
@@ -110,13 +115,20 @@ export function AskPanel({ repo, info }: { repo: string; info: Info }) {
         placeholder="How does the client decide which transport handles a request?"
         value={question}
         onChange={setQuestion}
-        submitText={`Ask (about ${price})`}
+        submitText={info.answer_local ? "Ask (free)" : `Ask (about ${price})`}
         busy={state.status === "loading"}
         disabled={!info.can_answer}
         examples={EXAMPLES}
         onSubmit={() => run((signal) => api.ask({ repo, question }, signal))}
       />
-      <Status state={state} waiting="Searching, then asking the model… This takes a little while.">
+      <Status
+        state={state}
+        waiting={
+          info.answer_local
+            ? "Searching, then asking the local model… Without a GPU this takes a few minutes."
+            : "Searching, then asking the model… This takes a little while."
+        }
+      >
         {(data) => <Answer data={data} />}
       </Status>
     </>

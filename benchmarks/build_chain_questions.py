@@ -5,7 +5,8 @@
 A question names two functions and asks how a call to the first ends up in
 the second. Answering it takes the functions in between, which the question
 does not name and which need not resemble it: the only way to them is through
-the calls.
+the calls. A second kind names one function and asks what happens when it is
+called, which takes the functions it calls.
 
 Nothing here is written or chosen by hand, and nothing comes from codesearch's
 own reference graph. Which function calls which is decided by Jedi, an
@@ -36,6 +37,9 @@ Node = tuple[str, str]  # (path, qualname)
 
 # How many questions of each kind; the pairs are spread evenly over all there are.
 _WANTED = {1: 40, 2: 20}
+_WANTED_CALLERS = 30
+# A function counts as "doing something through others" with this many callees.
+_CALLEES = range(2, 6)
 
 _HEADER = """\
 # Questions about {repo} that can only be answered by following calls.
@@ -50,6 +54,12 @@ _HEADER = """\
 #
 # Of the {pairs_1} pairs with one function in between and the {pairs_2} with two,
 # {count_1} and {count_2} were taken at even intervals; none was picked or dropped by hand.
+#
+# A question of the third kind names one function and asks what it calls.
+# `paths` then holds the functions it calls, and the question counts as
+# answered when the sources hold the function and all of them. Of the {callers}
+# functions that call two to five others, at least one in another file,
+# {count_callers} were taken the same way.
 """
 
 
@@ -161,6 +171,12 @@ def main(root: Path) -> None:
                     pairs[between].append((start, end, ways))
 
     chosen = {between: spread(found, _WANTED[between]) for between, found in pairs.items()}
+    callers = [
+        start
+        for start, callees in sorted(calls.items())
+        if len(callees) in _CALLEES and {callee[0] for callee in callees} != {start[0]}
+    ]
+    chosen_callers = spread(callers, _WANTED_CALLERS)
     print(
         _HEADER.format(
             repo=root.resolve().name,
@@ -168,6 +184,8 @@ def main(root: Path) -> None:
             pairs_2=len(pairs[2]),
             count_1=len(chosen[1]),
             count_2=len(chosen[2]),
+            callers=len(callers),
+            count_callers=len(chosen_callers),
         )
     )
     number = 0
@@ -190,6 +208,18 @@ def main(root: Path) -> None:
             )
             print(f"paths = [{listed}]")
             print()
+
+    for start in chosen_callers:
+        number += 1
+        text = f"What happens when `{names[start]}` is called? Which functions does it call?"
+        listed = ", ".join(json.dumps(f"{path}::{name}") for path, name in sorted(calls[start]))
+        print("[[chain]]")
+        print(f'id = "chain-{number:03}"')
+        print('category = "what it calls"')
+        print(f"text = {json.dumps(text)}")
+        print(f'start = "{start[0]}::{start[1]}"')
+        print(f"paths = [[{listed}]]")
+        print()
 
 
 if __name__ == "__main__":

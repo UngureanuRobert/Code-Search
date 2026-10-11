@@ -12,7 +12,7 @@ from collections.abc import Iterator
 import pytest
 
 from codesearch import store
-from codesearch.search import Searcher
+from codesearch.search import Followed, Searcher
 from conftest import RepoBuilder, require_services
 from test_incremental import Sandbox
 
@@ -33,11 +33,16 @@ FILES: dict[str, str | bytes | None] = {
         'def checkout(cart):\n    """What the web layer calls."""\n    return place(cart)\n'
     ),
     "shop/orders.py": (
-        "from shop.stock import reserve\n\n\n"
+        "from shop.mail import send_receipt\n"
+        "from shop.stock import release, reserve\n\n\n"
         "def place(cart):\n    order = list(cart)\n    return reserve(order)\n\n\n"
-        "def cancel(order):\n    return None\n"
+        "def cancel(order):\n    release(order)\n    send_receipt(order)\n"
+        "    return release(order)\n"
     ),
-    "shop/stock.py": "def reserve(order):\n    return len(order)\n",
+    "shop/stock.py": (
+        "def reserve(order):\n    return len(order)\n\n\n"
+        "def release(order):\n    return -len(order)\n"
+    ),
     "shop/mail.py": "def send_receipt(order):\n    return str(order)\n",
     "shop/bulk.py": BULK,
     # `thing` could be anything: the graph can only guess that this is Vault.archive.
@@ -99,6 +104,38 @@ def test_the_chain_is_in_call_order_whichever_end_the_question_names_first(
     ]
 
 
+def test_a_question_about_one_function_gets_what_it_calls_in_call_order(
+    searcher: Searcher,
+) -> None:
+    hits, followed = searcher.sources("What happens when `cancel` is called?", 6)
+
+    assert followed == Followed(3, "calls")
+    assert [(hit.path, hit.symbol) for hit in hits[:3]] == [
+        ("shop/orders.py", "cancel"),
+        ("shop/stock.py", "release"),  # called twice, shown once, where it is first called
+        ("shop/mail.py", "send_receipt"),
+    ]
+    assert len({hit.chunk_id for hit in hits}) == len(hits) == 6
+
+
+def test_what_a_function_calls_is_not_offered_when_it_is_unclear_which_function(
+    searcher: Searcher,
+) -> None:
+    # No calls at all, two names, a name that is not a definition, no name.
+    assert searcher.callees("What does `reserve` do?", 6) == []
+    assert searcher.callees("How do `cancel` and `place` differ?", 6) == []
+    assert searcher.callees("What happens when `refund` is called?", 6) == []
+    assert searcher.callees("what happens when an order is cancelled", 6) == []
+    # A guess by name is not shown as something the function calls.
+    assert searcher.callees("What happens when `audit` is called?", 6) == []
+
+
+def test_a_chain_between_two_names_wins_over_what_one_of_them_calls(searcher: Searcher) -> None:
+    _, followed = searcher.sources("How does a call to `checkout` end up calling `reserve`?", 6)
+
+    assert followed == Followed(3, "chain")
+
+
 def test_nothing_is_followed_without_two_names_joined_by_calls(searcher: Searcher) -> None:
     assert places(searcher, "How does `checkout` work?") == []
     assert places(searcher, "how is an order placed and its stock reserved") == []
@@ -137,7 +174,7 @@ def test_the_sources_of_an_answer_start_with_the_chain_and_keep_room_for_the_sea
 ) -> None:
     hits, followed = searcher.sources("How does a call to `checkout` end up calling `reserve`?", 5)
 
-    assert followed == 3
+    assert followed == Followed(3, "chain")
     assert [hit.symbol for hit in hits[:3]] == ["checkout", "place", "reserve"]
     assert len(hits) == 5
     assert len({hit.chunk_id for hit in hits}) == 5  # the chain is not repeated after itself
@@ -146,4 +183,4 @@ def test_the_sources_of_an_answer_start_with_the_chain_and_keep_room_for_the_sea
 def test_a_question_without_a_chain_gets_the_search_results_unchanged(searcher: Searcher) -> None:
     query = "how is an order placed and its stock reserved"
 
-    assert searcher.sources(query, 5) == (searcher.hybrid(query, 5, rerank=True), 0)
+    assert searcher.sources(query, 5) == (searcher.hybrid(query, 5, rerank=True), Followed())

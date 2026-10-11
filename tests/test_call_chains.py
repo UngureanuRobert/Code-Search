@@ -7,10 +7,12 @@ from pathlib import Path
 import pytest
 
 from codesearch.evaluation import (
+    ChainAnswer,
     Target,
     chain_coverage,
     evaluate_chains,
     load_chains,
+    render_chain_answers,
     render_chain_records,
     render_chain_report,
 )
@@ -157,3 +159,28 @@ def test_a_benchmark_of_chains_is_scored_per_way_of_gathering_sources(tmp_path: 
     records = render_chain_records(chains, results)
     assert '"id": "chain-002"' in records
     assert '"search, then calls": 0.6666666666666666' in records
+
+
+def test_answers_about_chains_are_reported_by_what_they_cite() -> None:
+    def record(name: str, category: str, given: float, cited: float) -> ChainAnswer:
+        return ChainAnswer(name, category, given, cited > 0, cited, "qwen-test", 3000, 100)
+
+    report = render_chain_answers(
+        "qwen-test",
+        [
+            record("chain-001", "one between", 1.0, 1.0),
+            record("chain-002", "one between", 1.0, 0.5),  # had it all, cited half
+            record("chain-003", "what it calls", 0.5, 0.5),  # was not given it all
+            record("chain-004", "what it calls", 1.0, 0.0),  # declined
+        ],
+    )
+
+    assert "4 questions; for 3 of them the sources held everything needed." in report
+    assert "| | All | one between | what it calls |" in report
+    assert "| Answered | 75.0% (3/4) | 100.0% (2/2) | 50.0% (1/2) |" in report
+    assert "| Cites everything an answer needs | 25.0% (1/4) | 50.0% (1/2) | 0.0% (0/2) |" in report
+    assert "| Of what an answer needs, cited on average | 50.0% | 75.0% | 25.0% |" in report
+    assert (
+        "| When the sources held it all: cites it all | 33.3% (1/3) | 50.0% (1/2) | 0.0% (0/1) |"
+        in report
+    )

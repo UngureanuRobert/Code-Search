@@ -1,12 +1,18 @@
-"""The answer step, tested with a stand-in for the Anthropic client."""
+"""The answer step, tested with stand-ins for the Anthropic client and for Ollama."""
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, cast
 
 import anthropic
+import httpx2
+import pytest
+from pydantic import SecretStr
 
 from codesearch.answering import (
     Source,
@@ -15,7 +21,16 @@ from codesearch.answering import (
     check_citations,
     number_sources,
 )
-from codesearch.search import Hit
+from codesearch.config import Settings
+from codesearch.llm import (
+    CLAUDE_TYPICAL_COST,
+    ClaudeModel,
+    ModelError,
+    OllamaModel,
+    context_window,
+    from_settings,
+)
+from codesearch.search import Followed, Hit
 
 HITS = [
     Hit("a", "pkg/client.py", 10, 20, "definition", "Client.send", 0.9),
@@ -39,21 +54,53 @@ class FakeClient:
             usage=SimpleNamespace(input_tokens=1200, output_tokens=90),
         )
         self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+        self.failure: Exception | None = None
 
     def _create(self, **request: Any) -> Any:
         self.request = request
+        if self.failure is not None:
+            raise self.failure
         return self._response
 
 
 def ask(payload: dict[str, Any] | None, stop_reason: str = "end_turn") -> tuple[Any, FakeClient]:
     client = FakeClient(payload, stop_reason)
-    answer = answer_question(
-        "How is a request sent?",
-        SOURCES,
-        client=cast(anthropic.Anthropic, client),
-        model="claude-opus-5-5",
-    )
-    return answer, client
+    model = ClaudeModel(cast(anthropic.Anthropic, client), "claude-opus-5-5")
+    return answer_question("How is a request sent?", SOURCES, model=model), client
+
+
+class FakeOllama:
+    """Records the request and returns a canned reply, like the Ollama server would."""
+
+    def __init__(self, reply: Mapping[str, Any] | Exception) -> None:
+        self.reply = reply
+        self.url = ""
+        self.body: Mapping[str, Any] = {}
+
+    def __call__(self, url: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        self.url, self.body = url, body
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+
+def said(payload: Any, **extra: Any) -> dict[str, Any]:
+    """What Ollama returns when the model wrote ``payload``."""
+    return {
+        "model": "qwen3.5:4b",
+        "message": {"role": "assistant", "content": json.dumps(payload)},
+        "done": True,
+        "done_reason": "stop",
+        "prompt_eval_count": 3100,
+        "eval_count": 140,
+        **extra,
+    }
+
+
+def ask_ollama(reply: Mapping[str, Any] | Exception) -> tuple[Any, FakeOllama]:
+    server = FakeOllama(reply)
+    model = OllamaModel("http://127.0.0.1:11434/", "qwen3.5:4b", post=server)
+    return answer_question("How is a request sent?", SOURCES, model=model), server
 
 
 def test_the_prompt_shows_each_source_with_its_number_and_location() -> None:
@@ -66,12 +113,19 @@ def test_the_prompt_shows_each_source_with_its_number_and_location() -> None:
 
 
 def test_the_prompt_says_which_sources_are_a_chain_of_calls() -> None:
-    prompt = build_prompt("How does `a` end up calling `b`?", SOURCES, chain=2)
+    prompt = build_prompt("How does `a` end up calling `b`?", SOURCES, Followed(2, "chain"))
 
     assert prompt.startswith("Sources 1 to 2 are consecutive steps of a chain of calls")
     assert "each calls the next" in prompt
     # One source alone is no chain to speak of.
-    assert build_prompt("q", SOURCES, chain=1).startswith("<source ")
+    assert build_prompt("q", SOURCES, Followed(1, "chain")).startswith("<source ")
+
+
+def test_the_prompt_says_which_sources_are_what_a_function_calls() -> None:
+    prompt = build_prompt("What happens when `a` is called?", SOURCES, Followed(2, "calls"))
+
+    assert prompt.startswith("Source 1 is the function the question names. Sources 2 to 2 are")
+    assert "in the order of the calls" in prompt
 
 
 def test_valid_citations_come_back_as_sources() -> None:
@@ -81,6 +135,7 @@ def test_valid_citations_come_back_as_sources() -> None:
     assert [source.hit.path for source in answer.citations] == ["pkg/client.py"]
     assert answer.rejected == ()
     assert (answer.input_tokens, answer.output_tokens) == (1200, 90)
+    assert answer.cost == pytest.approx((1200 * 4.0 + 90 * 20.0) / 1_000_000)
     assert client.request["model"] == "claude-opus-5-5"
     assert client.request["output_config"]["format"]["type"] == "json_schema"
 
@@ -124,6 +179,102 @@ def test_a_refusal_or_a_cut_off_response_is_reported_not_parsed() -> None:
     assert "declined" in refused.text
     assert not cut_off.answered
     assert "cut off" in cut_off.text
+
+
+def test_a_failure_of_the_paid_api_becomes_a_message_fit_to_show() -> None:
+    client = FakeClient(None)
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    client.failure = anthropic.APIConnectionError(request=request)
+    model = ClaudeModel(cast(anthropic.Anthropic, client), "claude-opus-5-5")
+
+    with pytest.raises(ModelError, match="could not reach the Anthropic API"):
+        answer_question("How is a request sent?", SOURCES, model=model)
+
+
+def test_a_local_model_is_asked_for_the_same_json_and_costs_nothing() -> None:
+    answer, server = ask_ollama(
+        said({"answered": True, "answer": "It calls send [1].", "citations": [1]})
+    )
+
+    assert answer.answered
+    assert [source.hit.path for source in answer.citations] == ["pkg/client.py"]
+    assert (answer.model, answer.input_tokens, answer.output_tokens) == ("qwen3.5:4b", 3100, 140)
+    assert answer.cost == 0.0
+    assert server.url == "http://127.0.0.1:11434/api/chat"
+    assert server.body["model"] == "qwen3.5:4b"
+    assert [message["role"] for message in server.body["messages"]] == ["system", "user"]
+    assert server.body["messages"][1]["content"].endswith("Question: How is a request sent?")
+    # The reply is held to the schema while it is generated, in one piece, without
+    # the model thinking aloud first, and the same way every time.
+    assert server.body["format"]["required"] == ["answered", "answer", "citations"]
+    assert (server.body["stream"], server.body["think"]) == (False, False)
+    assert server.body["options"]["temperature"] == 0
+
+
+def test_the_context_window_is_always_set_and_holds_the_prompt_and_the_answer() -> None:
+    # Left to its default, Ollama would cut the start of a long prompt: the instructions.
+    _, server = ask_ollama(said({"answered": False, "answer": "No.", "citations": []}))
+
+    assert server.body["options"]["num_ctx"] == 8192
+    assert context_window("s" * 300, "p" * 3_000) == 8192
+    assert context_window("s" * 300, "p" * 30_000) == 16384  # about 10,000 tokens, plus the answer
+    assert context_window("s" * 300, "p" * 600_000) == 32768  # never more than the largest
+
+
+def test_a_local_answer_that_stops_early_or_is_not_json_is_reported_not_parsed() -> None:
+    cut, _ = ask_ollama(said({"answered": True}, done_reason="length"))
+    garbled, _ = ask_ollama({**said(None), "message": {"content": "{not json"}})
+    not_an_object, _ = ask_ollama(said([1, 2, 3]))
+
+    for answer in (cut, garbled, not_an_object):
+        assert not answer.answered
+        assert "cut off" in answer.text
+
+
+def test_a_local_model_that_cites_nothing_real_is_not_counted_as_answered() -> None:
+    answer, _ = ask_ollama(said({"answered": True, "answer": "See [6].", "citations": [6, "2"]}))
+
+    assert not answer.answered
+    assert answer.rejected == (6,)  # and a citation that is not a number is not one
+
+
+def test_trouble_reaching_the_local_model_says_what_to_do() -> None:
+    down = FakeOllama(urllib.error.URLError("connection refused"))
+    with pytest.raises(ModelError, match="start it with `ollama serve`"):
+        OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=down).ask("s", "p", {})
+
+    missing = FakeOllama(
+        urllib.error.HTTPError("http://x", 404, "Not Found", cast(Any, {}), io.BytesIO(b""))
+    )
+    with pytest.raises(ModelError, match=r"run `ollama pull qwen3\.5:4b`"):
+        OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=missing).ask("s", "p", {})
+
+
+def test_a_local_model_that_died_is_an_error_and_not_an_answer_cut_short() -> None:
+    # What Ollama returned when the model ran out of memory on the development machine.
+    died = FakeOllama({"model": "", "message": {"role": "assistant", "content": ""}, "done": True})
+    with pytest.raises(ModelError, match="probably ran out of memory"):
+        OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=died).ask("s", "p", {})
+
+    refused = FakeOllama({"error": "model requires more system memory than is available"})
+    with pytest.raises(ModelError, match="requires more system memory"):
+        OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=refused).ask("s", "p", {})
+
+
+def test_the_settings_choose_the_model() -> None:
+    # Built directly, so that neither the environment nor a local .env takes part.
+    claude = from_settings(Settings.model_construct(anthropic_api_key=SecretStr("k")))
+    nothing = from_settings(Settings.model_construct(anthropic_api_key=None))
+    local = from_settings(
+        Settings.model_construct(answer_provider="ollama", ollama_model="qwen2.5-coder:3b")
+    )
+
+    assert isinstance(claude, ClaudeModel)
+    assert (claude.name, claude.local) == ("claude-opus-5-5", False)
+    assert claude.cost(4_545, 191) == pytest.approx(CLAUDE_TYPICAL_COST, abs=0.001)
+    assert nothing is None  # Claude without a key: asking is switched off
+    assert isinstance(local, OllamaModel)
+    assert (local.name, local.local, local.cost(10**6, 10**6)) == ("qwen2.5-coder:3b", True, 0.0)
 
 
 def test_sources_are_numbered_from_one() -> None:

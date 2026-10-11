@@ -109,8 +109,9 @@ class FakeBackend:
 
     answer_model = "claude-test"
 
-    def __init__(self, can_answer: bool = True) -> None:
+    def __init__(self, can_answer: bool = True, answer_local: bool = False) -> None:
         self.can_answer = can_answer
+        self.answer_local = answer_local
         self.calls: list[tuple[Any, ...]] = []
 
     def repositories(self) -> list[Repository]:
@@ -192,7 +193,16 @@ def test_info_lists_what_is_indexed_and_whether_questions_can_be_answered(
     ]
     assert body["can_answer"] is True
     assert body["answer_model"] == "claude-test"
+    assert body["answer_local"] is False
     assert 0 < body["typical_answer_cost_usd"] < 1
+
+
+def test_a_local_answer_model_is_announced_as_free() -> None:
+    client = TestClient(create_app({}, backend=FakeBackend(answer_local=True)))
+    body = client.get("/api/info").json()
+
+    assert (body["can_answer"], body["answer_local"]) == (True, True)
+    assert body["typical_answer_cost_usd"] == 0.0
 
 
 def test_search_returns_results_with_their_text_and_the_time_of_each_stage(
