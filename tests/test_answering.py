@@ -62,6 +62,16 @@ def test_the_prompt_shows_each_source_with_its_number_and_location() -> None:
     assert '<source number="1" location="pkg/client.py, lines 10-20 (Client.send)">' in prompt
     assert '<source number="2" location="docs/usage.md, lines 1-8 (Usage > Sending)">' in prompt
     assert prompt.endswith("Question: How is a request sent?")
+    assert prompt.startswith("<source ")  # nothing is said about a chain when there is none
+
+
+def test_the_prompt_says_which_sources_are_a_chain_of_calls() -> None:
+    prompt = build_prompt("How does `a` end up calling `b`?", SOURCES, chain=2)
+
+    assert prompt.startswith("Sources 1 to 2 are consecutive steps of a chain of calls")
+    assert "each calls the next" in prompt
+    # One source alone is no chain to speak of.
+    assert build_prompt("q", SOURCES, chain=1).startswith("<source ")
 
 
 def test_valid_citations_come_back_as_sources() -> None:

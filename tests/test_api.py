@@ -133,7 +133,7 @@ class FakeBackend:
         answer = AnswerResult(
             text="It returns one [1].",
             answered=True,
-            sources=(SourceView(1, True, RESULT), SourceView(2, False, RESULT)),
+            sources=(SourceView(1, True, RESULT, True), SourceView(2, False, RESULT)),
             rejected=(7,),
             model="claude-test",
             input_tokens=5000,
@@ -280,6 +280,8 @@ def test_an_answer_comes_with_its_sources_marked_as_cited_or_not(client: TestCli
         (1, True),
         (2, False),
     ]
+    # Whether a source is a step of a chain of calls travels with it.
+    assert [source["followed"] for source in body["sources"]] == [True, False]
     assert body["sources"][0]["path"] == "pkg/a.py"
     assert body["rejected"] == [7]
     assert (body["input_tokens"], body["output_tokens"], body["cost_usd"]) == (5000, 250, 0.025)

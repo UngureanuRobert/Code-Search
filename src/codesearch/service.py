@@ -34,7 +34,8 @@ from codesearch.search import CommitHit, HistorySearcher, Hit, Searcher
 from codesearch.timing import Stages
 
 Mode = Literal["symbol", "keyword", "semantic", "hybrid", "rerank"]
-Answerer = Callable[[str, Sequence[Source]], Answer]
+# (question, sources, how many of the first sources are steps of a chain of calls)
+Answerer = Callable[[str, Sequence[Source], int], Answer]
 
 _LOADING = "load models"
 
@@ -83,6 +84,8 @@ class SourceView:
     number: int
     cited: bool
     result: CodeResult
+    followed: bool = False
+    """Found by following the calls between two definitions the question names, not by search."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,22 +175,28 @@ class Service:
             return self._with_text(hits, stages), stages
 
     def ask(self, repo: str, question: str, sources: int = 8) -> tuple[AnswerResult, Stages]:
-        """Answer a question from the best search results, with checked citations."""
+        """Answer a question from the best search results, with checked citations.
+
+        When the question names two definitions that calls lead between, the
+        code along those calls comes first among the sources.
+        """
         if self._answerer is None:
             raise NotConfiguredError("answers need ANTHROPIC_API_KEY to be set")
         stages = Stages()
         with self._lock:
-            hits = self._code_hits(repo, question, "rerank", sources, stages)
+            hits, followed = self._searcher(repo, "rerank", stages).sources(
+                question, sources, stages
+            )
             results = self._with_text(hits, stages)
         numbered = number_sources(hits, [result.text for result in results])
         with stages.measure("answer"):
             try:
-                answer = self._answerer(question, numbered)
+                answer = self._answerer(question, numbered, followed)
             except anthropic.AnthropicError as error:
                 raise AnswerError(answering.explain_failure(error)) from error
         cited = {source.number for source in answer.citations}
         views = tuple(
-            SourceView(source.number, source.number in cited, result)
+            SourceView(source.number, source.number in cited, result, source.number <= followed)
             for source, result in zip(numbered, results, strict=True)
         )
         result = AnswerResult(
@@ -286,8 +295,16 @@ class Service:
     def _code_hits(
         self, repo: str, query: str, mode: Mode, limit: int, stages: Stages
     ) -> list[Hit]:
+        searcher = self._searcher(repo, mode, stages)
+        if mode in ("hybrid", "rerank"):
+            return searcher.hybrid(query, limit, rerank=mode == "rerank", stages=stages)
+        with stages.measure(f"{mode} search"):
+            hits: list[Hit] = getattr(searcher, mode)(query, limit)
+        return hits
+
+    def _searcher(self, repo: str, mode: Mode, stages: Stages) -> Searcher:
         snapshot = self._snapshot(repo)
-        searcher = Searcher(
+        return Searcher(
             engine=self._engine,
             qdrant=self._qdrant,
             collection=self._settings.qdrant_collection,
@@ -295,11 +312,6 @@ class Service:
             embedder=self._embedder(snapshot.embedding_model, stages),
             reranker=self._reranker_for(mode, stages),
         )
-        if mode in ("hybrid", "rerank"):
-            return searcher.hybrid(query, limit, rerank=mode == "rerank", stages=stages)
-        with stages.measure(f"{mode} search"):
-            hits: list[Hit] = getattr(searcher, mode)(query, limit)
-        return hits
 
     def _with_text(self, hits: Sequence[Hit], stages: Stages) -> list[CodeResult]:
         with stages.measure("load text"), self._engine.connect() as connection:
@@ -383,7 +395,9 @@ def _default_answerer(settings: Settings) -> Answerer | None:
         return None
     client = anthropic.Anthropic(api_key=key.get_secret_value())
 
-    def answer(question: str, sources: Sequence[Source]) -> Answer:
-        return answer_question(question, sources, client=client, model=settings.answer_model)
+    def answer(question: str, sources: Sequence[Source], chain: int) -> Answer:
+        return answer_question(
+            question, sources, client=client, model=settings.answer_model, chain=chain
+        )
 
     return answer

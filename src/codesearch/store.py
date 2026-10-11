@@ -341,6 +341,33 @@ def load_edges(connection: Connection, snapshot_id: int) -> list[Row]:
     return [row._asdict() for row in result]
 
 
+def load_calls(connection: Connection, snapshot_id: int) -> list[Row]:
+    """Every call the graph resolved with more than a guess by name."""
+    result = connection.execute(
+        text(
+            "SELECT source_path, source_qualname, target_path, target_qualname, line "
+            "FROM edges WHERE snapshot_id = :snapshot AND kind = 'call' AND confidence <> 'name' "
+            "ORDER BY source_path, line, target_path, target_qualname"
+        ),
+        {"snapshot": snapshot_id},
+    )
+    return [row._asdict() for row in result]
+
+
+def chunk_at(connection: Connection, snapshot_id: int, path: str, line: int) -> Row | None:
+    """The chunk that holds a line of a file, as a search result would describe it."""
+    row = connection.execute(
+        text(
+            "SELECT id::text AS chunk_id, path, start_line, end_line, kind, symbol FROM chunks "
+            "WHERE snapshot_id = :snapshot AND path = :path "
+            "AND start_line <= :line AND end_line >= :line "
+            "ORDER BY end_line - start_line LIMIT 1"
+        ),
+        {"snapshot": snapshot_id, "path": path, "line": line},
+    ).first()
+    return row._asdict() if row else None
+
+
 def find_definitions(connection: Connection, snapshot_id: int, name: str) -> list[tuple[str, str]]:
     """(path, qualname) of every definition a dotted or bare name can refer to, with its members.
 

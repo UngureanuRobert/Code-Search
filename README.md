@@ -281,6 +281,39 @@ impact report. The 85 calls still missed are mostly functions defined inside
 another function and called by name, variables assigned more than once, and
 attributes whose type no annotation states.
 
+### Following calls
+
+Some questions cannot be answered by finding text that resembles them. "How
+does a call to `Client.get` end up in `HTTPTransport.handle_request`?" needs
+the functions in between, which the question does not name. When a question
+names two definitions that calls lead between, the code along those calls is
+put first among the sources its answer is written from, each function at the
+piece where it makes the next call, and the model is told that these sources
+are a chain. The page marks them.
+
+Measured on 60 such questions ([questions](benchmarks/httpx-chains.toml),
+[report](benchmarks/results/httpx-chains.md)), with the 8 sources an answer
+gets. Which function calls which was decided by Jedi, not by this project's
+graph, so the graph is measured against paths it did not produce:
+
+| Sources from | Whole chain | One function between | Two between |
+|---|---:|---:|---:|
+| search alone | 51.7% | 75.0% | 5.0% |
+| search, then the calls | 93.3% | 92.5% | 95.0% |
+
+- Following the calls took 50 ms a question. No model is involved, so an
+  answer costs what it did: one call, eight sources.
+- The four chains still broken all end in a call the graph does not resolve,
+  a method of an attribute whose type nothing declares (`self.stream.close()`,
+  `response.headers.get(...)`).
+- A guess by name is never followed. A chain built on one would present the
+  guess as how the code runs.
+- This measures the sources, not the answers. Whether the model then explains
+  the chain correctly was not measured: that takes 60 paid answers, about $1.50.
+- The questions come from a template and name both ends exactly. A question in
+  looser words ("what happens when I call get?") names one end at most and is
+  answered as before.
+
 ### Incremental indexing
 
 - Four commits that add, change, move and delete files, applied one by one,
@@ -490,6 +523,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 10 | Hardening: safe writes to both stores, one indexer per repository, push order, `verify` | done |
 | 11 | Better results: test files left out of the combined search; calls on a variable resolved through what it holds | done |
 | 12 | Running on a rented GPU: device setting, GPU build of PyTorch, an install script for a machine without Docker, a step-by-step guide | done, except on a real GPU |
+| 13 | Following calls: the chain between two definitions a question names is among the sources of its answer. Then answers from a free model | first part done; free models not started |
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.

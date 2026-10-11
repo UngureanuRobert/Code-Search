@@ -109,8 +109,20 @@ def number_sources(hits: Sequence[Hit], texts: Sequence[str]) -> list[Source]:
     ]
 
 
-def build_prompt(question: str, sources: Sequence[Source]) -> str:
+def build_prompt(question: str, sources: Sequence[Source], chain: int = 0) -> str:
+    """The sources and the question, as the model reads them.
+
+    ``chain`` says how many of the first sources are consecutive steps of a
+    chain of calls. The model is told, because their order is then a fact
+    about the code and not a ranking.
+    """
     parts = []
+    if chain > 1:
+        parts.append(
+            f"Sources 1 to {chain} are consecutive steps of a chain of calls found in the "
+            "repository's call graph, in order: each calls the next. The other sources are "
+            "search results.\n"
+        )
     for source in sources:
         location = f"{source.hit.path}, lines {source.hit.start_line}-{source.hit.end_line}"
         label = f" ({source.hit.symbol})" if source.hit.symbol else ""
@@ -138,14 +150,19 @@ def check_citations(
 
 
 def answer_question(
-    question: str, sources: Sequence[Source], *, client: anthropic.Anthropic, model: str
+    question: str,
+    sources: Sequence[Source],
+    *,
+    client: anthropic.Anthropic,
+    model: str,
+    chain: int = 0,
 ) -> Answer:
     """Ask the model to answer ``question`` from ``sources`` and validate what it cites."""
     response = client.beta.messages.create(
         model=model,
         max_tokens=_MAX_TOKENS,
         system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": build_prompt(question, sources)}],
+        messages=[{"role": "user", "content": build_prompt(question, sources, chain)}],
         output_config={"format": {"type": "json_schema", "schema": _SCHEMA}},
         # If the model's safety classifiers decline a request, retry it once on
         # the fallback model inside the same call instead of failing the question.

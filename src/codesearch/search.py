@@ -6,14 +6,17 @@ Both work the same way: single modes, and their combination by rank fusion.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from itertools import permutations
 from typing import Any, Literal
 
 from qdrant_client import QdrantClient, models
 from sqlalchemy import Engine
 
 from codesearch import store
+from codesearch.graph import Node, Step, call_chains
 from codesearch.indexer import DENSE, SPARSE, searchable_text
 from codesearch.languages import is_test_path
 from codesearch.lexical import query_vector
@@ -34,6 +37,14 @@ _RERANK_POOL = 30
 _RRF_K = 60
 # A symbol match at or above this score is an exact name, not a lookalike.
 _EXACT = 0.7
+# Following calls between two named definitions: how many calls a chain may
+# have, how many alternative chains are shown, and how many of the sources are
+# always left to the search itself.
+_MAX_CALLS = 4
+_MAX_CHAINS = 2
+_KEPT_FOR_SEARCH = 2
+# A name in a question may fit several definitions; more than this and it names nothing.
+_MAX_NAMED = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +223,75 @@ class Searcher:
             with stages.measure("rerank"):
                 fused = self._rerank(query, fused[:_RERANK_POOL]) + fused[_RERANK_POOL:]
         return fused[:limit]
+
+    def sources(
+        self, query: str, limit: int = 8, stages: Stages | None = None
+    ) -> tuple[list[Hit], int]:
+        """What an answer is written from, and how many of those came from following calls.
+
+        The reranked search finds what resembles the question. A question such
+        as "how does `Client.get` end up in `HTTPTransport.handle_request`"
+        needs the functions in between, which it does not name and which need
+        not resemble it. The reference graph knows them, so they are put
+        first, each as the piece of code where it makes the next call.
+        """
+        stages = stages or Stages()
+        hits = self.hybrid(query, limit, rerank=True, stages=stages)
+        with stages.measure("follow calls"):
+            return self.with_calls(query, hits, limit)
+
+    def with_calls(self, query: str, hits: Sequence[Hit], limit: int) -> tuple[list[Hit], int]:
+        """Search results with the calls the query asks about put first, if it asks about any."""
+        chain = self.chain(query, limit - _KEPT_FOR_SEARCH)
+        placed = {hit.chunk_id for hit in chain}
+        return (chain + [hit for hit in hits if hit.chunk_id not in placed])[:limit], len(chain)
+
+    def chain(self, query: str, limit: int) -> list[Hit]:
+        """The code along the calls that join two definitions the query names, in call order."""
+        names = code_names(query)
+        if len(names) < 2 or limit < 1:
+            return []
+        code_only = wants_code_only(query)
+        with self._engine.connect() as connection:
+            named: dict[str, list[Node]] = {}
+            for name in names:
+                rows = store.search_symbols(connection, self._snapshot_id, name, _MAX_NAMED + 1)
+                best = [row for row in rows if row["score"] == rows[0]["score"]]
+                found = [
+                    (str(row["path"]), str(row["matched"]))
+                    for row in best
+                    if row["score"] >= _EXACT and not (code_only and is_test_path(row["path"]))
+                ]
+                if 0 < len(found) <= _MAX_NAMED:
+                    named[name] = found
+            if len(named) < 2:
+                return []
+
+            calls: dict[Node, dict[Node, int]] = defaultdict(dict)
+            for row in store.load_calls(connection, self._snapshot_id):
+                caller = (row["source_path"], row["source_qualname"])
+                # The first place a function calls another is enough to show that it does.
+                calls[caller].setdefault((row["target_path"], row["target_qualname"]), row["line"])
+            reachable = {caller: list(callees.items()) for caller, callees in calls.items()}
+            chains: list[tuple[list[Step], Node]] = []
+            for first, second in permutations(named, 2):
+                for start in named[first]:
+                    for end in named[second]:
+                        found_chains = call_chains(reachable, start, end, _MAX_CALLS)
+                        chains += [(steps, end) for steps in found_chains]
+            # The shortest explanation first; `sorted` keeps the order stable.
+            chains.sort(key=lambda chain: len(chain[0]))
+
+            hits: dict[str, Hit] = {}
+            for steps, end in chains[:_MAX_CHAINS]:
+                span = store.find_symbol_span(connection, self._snapshot_id, *end)
+                places = [(node[0], line) for node, line in steps]
+                places += [(end[0], span[0])] if span else []
+                for path, line in places:
+                    chunk = store.chunk_at(connection, self._snapshot_id, path, line)
+                    if chunk is not None and len(hits) < limit:
+                        hits.setdefault(chunk["chunk_id"], _hit(chunk, 1.0))
+        return list(hits.values())
 
     def _rerank(self, query: str, hits: list[Hit]) -> list[Hit]:
         assert self._reranker is not None

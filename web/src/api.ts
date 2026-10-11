@@ -51,6 +51,8 @@ export interface SearchResponse extends Timed {
 export interface Source extends CodeHit {
   number: number;
   cited: boolean;
+  /** A step of the chain of calls the question asks about, not a search result. */
+  followed: boolean;
 }
 
 export interface AskResponse extends Timed {

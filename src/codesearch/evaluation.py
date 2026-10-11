@@ -125,6 +125,142 @@ def evaluate(
     return _run(questions, {name: rank_with(search) for name, search in modes.items()}, echo)
 
 
+@dataclass(frozen=True, slots=True)
+class Chain:
+    """A question that names two definitions, and the calls that lead from one to the other."""
+
+    id: str
+    category: str
+    text: str
+    start: str
+    end: str
+    paths: tuple[tuple[str, ...], ...]
+    """Every shortest way from ``start`` to ``end``: the definitions in between, in order."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChainResult:
+    complete: float
+    """Share of questions whose sources hold the start and every definition of one path."""
+    links: float
+    """Mean share of the definitions an answer needs that the sources hold."""
+    complete_by_category: Mapping[str, float]
+    coverage: Mapping[str, float] = field(default_factory=dict)
+    """Per question id, the share of the needed definitions that was found."""
+
+
+ChainTargets = tuple[Target, Sequence[Sequence[Target]]]
+
+
+def load_chains(path: Path) -> list[Chain]:
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    return [
+        Chain(
+            item["id"],
+            item["category"],
+            item["text"],
+            item["start"],
+            item["end"],
+            tuple(tuple(way) for way in item["paths"]),
+        )
+        for item in data["chain"]
+    ]
+
+
+def resolve_chain_targets(connection: Connection, snapshot_id: int, chain: Chain) -> ChainTargets:
+    """The line ranges of the start of a chain and of what lies between its ends."""
+
+    def target(spec: str) -> Target:
+        path, qualname = spec.split("::", 1)
+        span = store.find_symbol_span(connection, snapshot_id, path, qualname)
+        if span is None:
+            raise ValueError(f"{chain.id}: no symbol {qualname!r} in {path}")
+        return Target(path, span[0], span[1], qualname)
+
+    return target(chain.start), [[target(spec) for spec in way] for way in chain.paths]
+
+
+def chain_coverage(hits: Sequence[Hit], targets: ChainTargets) -> float:
+    """How much of what explains a chain the sources hold: 1.0 for the start and one whole path.
+
+    The end is not counted. The question names it, and to explain how a call
+    gets there one has to read the callers, not the function reached.
+    """
+    start, paths = targets
+
+    def held(target: Target) -> bool:
+        return any(is_hit(hit, target) for hit in hits)
+
+    return max((held(start) + sum(held(link) for link in way)) / (1 + len(way)) for way in paths)
+
+
+def evaluate_chains(
+    chains: Sequence[Chain],
+    targets: Mapping[str, ChainTargets],
+    modes: Mapping[str, Search],
+    echo: Callable[[str], None] = lambda message: None,
+) -> dict[str, ChainResult]:
+    """For every way of gathering sources: do they hold the calls a question asks about?"""
+    results = {}
+    for name, search in modes.items():
+        started = time.perf_counter()
+        coverage = {
+            chain.id: chain_coverage(search(chain.text), targets[chain.id]) for chain in chains
+        }
+        by_category: dict[str, list[bool]] = defaultdict(list)
+        for chain in chains:
+            by_category[chain.category].append(coverage[chain.id] == 1.0)
+        results[name] = ChainResult(
+            complete=sum(share == 1.0 for share in coverage.values()) / len(chains),
+            links=sum(coverage.values()) / len(chains),
+            complete_by_category={
+                category: sum(found) / len(found) for category, found in by_category.items()
+            },
+            coverage=coverage,
+        )
+        echo(f"{name}: done in {time.perf_counter() - started:.0f}s")
+    return results
+
+
+def render_chain_report(
+    title: str, chains: Sequence[Chain], sources: int, results: Mapping[str, ChainResult]
+) -> str:
+    counts: dict[str, int] = defaultdict(int)
+    for chain in chains:
+        counts[chain.category] += 1
+    lines = [
+        f"# {title}",
+        "",
+        f"{len(chains)} questions, {sources} sources each. A chain is whole when the sources",
+        "hold the function the question starts from and every function of one path to the end.",
+        "",
+        "| Sources from | Whole chain | Links found | " + " | ".join(counts) + " |",
+        "|---|---:|---:|" + "---:|" * len(counts),
+    ]
+    for name, result in results.items():
+        cells = " | ".join(f"{result.complete_by_category[category]:.1%}" for category in counts)
+        lines.append(f"| {name} | {result.complete:.1%} | {result.links:.1%} | {cells} |")
+    listed = ", ".join(f"{count} {category}" for category, count in counts.items())
+    lines += ["", f"Whole chains by how many functions lie between the two named: {listed}."]
+    return "\n".join(lines) + "\n"
+
+
+def render_chain_records(chains: Sequence[Chain], results: Mapping[str, ChainResult]) -> str:
+    """One JSON line per question: the share of its chain each way of gathering sources found."""
+    return "".join(
+        json.dumps(
+            {
+                "id": chain.id,
+                "category": chain.category,
+                "coverage": {name: result.coverage[chain.id] for name, result in results.items()},
+            }
+        )
+        + "\n"
+        for chain in chains
+    )
+
+
 def resolve_commit_targets(connection: Connection, repo: str, question: Question) -> frozenset[str]:
     """Turn ``#123`` (a pull request) and commit hash prefixes into commit hashes.
 

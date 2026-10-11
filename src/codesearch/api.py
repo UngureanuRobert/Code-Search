@@ -140,6 +140,8 @@ class AskRequest(BaseModel):
 class SourceOut(CodeHit):
     number: int
     cited: bool
+    followed: bool
+    """A step of the chain of calls the question asks about, rather than a search result."""
 
 
 class AskResponse(Timed):
@@ -320,7 +322,12 @@ def create_app(
                 "answer": answer.text,
                 "answered": answer.answered,
                 "sources": [
-                    {**_code_hit(source.result), "number": source.number, "cited": source.cited}
+                    {
+                        **_code_hit(source.result),
+                        "number": source.number,
+                        "cited": source.cited,
+                        "followed": source.followed,
+                    }
                     for source in answer.sources
                 ],
                 "rejected": list(answer.rejected),

@@ -434,6 +434,48 @@ def _star_binding(index: _Index, path: str, name: str, hops: int) -> tuple[str, 
     return None
 
 
+# One call on a chain: who makes it, and on which line of its file.
+Step = tuple[Node, int]
+
+
+def call_chains(
+    calls: Mapping[Node, Sequence[tuple[Node, int]]], start: Node, end: Node, longest: int
+) -> list[list[Step]]:
+    """Every shortest chain of calls that leads from ``start`` to ``end``.
+
+    ``calls`` maps a definition to what it calls and where. A chain is the
+    list of its steps, ``start`` first; ``end`` itself is not a step, since it
+    makes no call on the chain. Chains of more than ``longest`` calls are not
+    looked for: past a few steps nearly everything reaches nearly everything.
+    """
+    if start == end:
+        return []
+    # Breadth first, remembering every way into a definition at its first depth.
+    reached: dict[Node, list[Step]] = {start: []}
+    frontier = [start]
+    for _ in range(longest):
+        entered: dict[Node, list[Step]] = {}
+        for caller in frontier:
+            for callee, line in calls.get(caller, ()):
+                if callee not in reached:
+                    entered.setdefault(callee, []).append((caller, line))
+        if not entered:
+            return []
+        reached.update(entered)
+        if end in entered:
+            break
+        frontier = sorted(entered)
+    else:
+        return []
+
+    def chains_to(node: Node) -> list[list[Step]]:
+        if node == start:
+            return [[]]
+        return [[*chain, step] for step in reached[node] for chain in chains_to(step[0])]
+
+    return sorted(chains_to(end))
+
+
 def dependents(edges: Iterable[Edge], targets: Iterable[Node], depth: int = 3) -> list[Dependent]:
     """Everything that would be affected by a change to ``targets``, nearest first.
 

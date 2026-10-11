@@ -293,16 +293,19 @@ def ask(
     from codesearch import store
     from codesearch.answering import number_sources
 
-    hits = _open_searcher(name, with_reranker=True).hybrid(question, sources, rerank=True)
+    hits, followed = _open_searcher(name, with_reranker=True).sources(question, sources)
     with store.get_engine().connect() as connection:
         rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
     numbered = number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
 
-    typer.echo(_answer(question, numbered))
+    typer.echo(_answer(question, numbered, followed))
 
 
-def _answer(question: str, numbered: Sequence[Source]) -> str:
-    """Ask the model and format its answer with the sources it cites."""
+def _answer(question: str, numbered: Sequence[Source], chain: int = 0) -> str:
+    """Ask the model and format its answer with the sources it cites.
+
+    ``chain`` is how many of the first sources are steps of a chain of calls.
+    """
     import anthropic
 
     from codesearch.answering import answer_question, explain_failure
@@ -313,7 +316,9 @@ def _answer(question: str, numbered: Sequence[Source]) -> str:
     try:
         # Without a key in the settings, the SDK looks for credentials on its own.
         client = anthropic.Anthropic(api_key=key.get_secret_value() if key else None)
-        answer = answer_question(question, numbered, client=client, model=settings.answer_model)
+        answer = answer_question(
+            question, numbered, client=client, model=settings.answer_model, chain=chain
+        )
     except anthropic.AnthropicError as error:
         _fail(explain_failure(error))
 
@@ -514,15 +519,24 @@ def evaluate_answer_quality(
     key = settings.anthropic_api_key
     client = anthropic.Anthropic(api_key=key.get_secret_value() if key else None)
 
+    chains: dict[str, int] = {}
+
     def retrieve(question: str) -> list[Source]:
-        hits = searcher.hybrid(question, sources, rerank=True)
+        # The same sources `ask` gives the model, chain of calls included.
+        hits, chains[question] = searcher.sources(question, sources)
         with engine.connect() as connection:
             rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
         return number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
 
     def answer(question: str, given: Sequence[Source]) -> Answer:
         try:
-            return answer_question(question, given, client=client, model=settings.answer_model)
+            return answer_question(
+                question,
+                given,
+                client=client,
+                model=settings.answer_model,
+                chain=chains.get(question, 0),
+            )
         except anthropic.APIError as error:
             # One failed call must not lose an hour of paid work: record it and go on.
             return Answer(f"API error: {type(error).__name__}", False, (), (), "-", 0, 0)
@@ -644,6 +658,65 @@ def changes(
         hidden = len(changed.get(hit.sha, {})) - _SHOWN_FILES
         if hidden > 0:
             typer.echo(f"{'':10}and {hidden} more files")
+
+
+@app.command("eval-chains")
+def evaluate_chains_benchmark(
+    benchmark: Annotated[
+        Path, typer.Argument(help="TOML file of questions about chains of calls.")
+    ],
+    name: NameOption,
+    sources: Annotated[
+        int, typer.Option(min=3, max=20, help="How many sources an answer is written from.")
+    ] = 8,
+    output: Annotated[Path | None, typer.Option(help="Write the report to this file.")] = None,
+) -> None:
+    """Measure whether the sources of an answer hold the calls a question asks about."""
+    from codesearch import store
+    from codesearch.evaluation import (
+        Search,
+        evaluate_chains,
+        load_chains,
+        render_chain_records,
+        render_chain_report,
+        resolve_chain_targets,
+    )
+    from codesearch.search import Hit
+
+    chains = load_chains(benchmark)
+    searcher = _open_searcher(name, with_reranker=True)
+    with store.get_engine().connect() as connection:
+        snapshot = store.find_snapshot(connection, name)
+        assert snapshot is not None
+        try:
+            targets = {c.id: resolve_chain_targets(connection, snapshot.id, c) for c in chains}
+        except ValueError as error:
+            _fail(f"the benchmark does not match the index: {error}")
+
+    # Both ways start from the same reranked search, which is the slow part: do it once.
+    searched: dict[str, list[Hit]] = {}
+
+    def search(text: str) -> list[Hit]:
+        if text not in searched:
+            searched[text] = searcher.hybrid(text, sources, rerank=True)
+        return searched[text]
+
+    modes: dict[str, Search] = {
+        "search": search,
+        "search, then the calls between what the question names": lambda text: searcher.with_calls(
+            text, search(text), sources
+        )[0],
+    }
+    results = evaluate_chains(chains, targets, modes, echo=typer.echo)
+    title = f"Chains of calls in {name} at {snapshot.commit_sha[:12]}"
+    report = render_chain_report(title, chains, sources, results)
+    typer.echo("\n" + report)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report, encoding="utf-8")
+        output.with_suffix(".jsonl").write_text(
+            render_chain_records(chains, results), encoding="utf-8"
+        )
 
 
 @app.command("eval-history")

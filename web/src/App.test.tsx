@@ -40,8 +40,8 @@ const ANSWER: AskResponse = {
   answer: "**In short:** it hands the request to `_send` [1].",
   answered: true,
   sources: [
-    { ...HIT, number: 1, cited: true },
-    { ...HIT, path: "httpx/_api.py", number: 2, cited: false },
+    { ...HIT, number: 1, cited: true, followed: false },
+    { ...HIT, path: "httpx/_api.py", number: 2, cited: false, followed: false },
   ],
   rejected: [],
   model: "claude-test",
@@ -188,8 +188,28 @@ describe("the page", () => {
     expect(within(panel).getByText("_send").tagName).toBe("CODE");
     expect(within(panel).getByText("[1] cited")).toBeTruthy();
     expect(within(panel).getByText("[2]")).toBeTruthy();
+    expect(within(panel).queryByText(/calls lead between/)).toBeNull();
     expect(within(panel).getByText(/this answer cost \$0\.03/)).toBeTruthy();
     expect(panel.querySelector("#source-1")).not.toBeNull();
+  });
+
+  it("marks the sources that are the chain of calls a question asks about", async () => {
+    const chain = [
+      { ...HIT, number: 1, cited: true, followed: true },
+      { ...HIT, path: "httpx/_api.py", number: 2, cited: false, followed: true },
+      { ...HIT, path: "httpx/_models.py", number: 3, cited: false, followed: false },
+    ];
+    serve({ "/api/ask": { ...ANSWER, sources: chain } });
+    render(<App />);
+    const { user, panel } = await open("Ask");
+
+    await user.type(within(panel).getByRole("textbox"), "How does `get` end up calling `send`?");
+    await user.click(within(panel).getByRole("button", { name: "Ask (about $0.02)" }));
+
+    expect(await within(panel).findByText("[1] cited, on the call path")).toBeTruthy();
+    expect(within(panel).getByText("[2] on the call path")).toBeTruthy();
+    expect(within(panel).getByText("[3]")).toBeTruthy();
+    expect(within(panel).getByText(/names two definitions that calls lead between/)).toBeTruthy();
   });
 
   it("switches asking off when the server has no API key", async () => {

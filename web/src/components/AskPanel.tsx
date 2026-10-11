@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { api, type AskResponse, type Info } from "../api";
+import { api, type AskResponse, type Info, type Source } from "../api";
 import { formatCost, splitAnswer } from "../format";
 import { useRequest } from "../useRequest";
 import { CodeCard } from "./CodeBlock";
@@ -12,6 +12,12 @@ const EXAMPLES = [
   "How does the client decide which transport handles a request?",
   "What happens when a response has an error status?",
 ];
+
+function sourceLabel(source: Source): string {
+  const number = `[${source.number}]`;
+  const notes = [source.cited && "cited", source.followed && "on the call path"].filter(Boolean);
+  return notes.length > 0 ? `${number} ${notes.join(", ")}` : number;
+}
 
 /** The answer text, with each citation drawn as a link to its source below. */
 function AnswerText({ data }: { data: AskResponse }) {
@@ -60,12 +66,18 @@ function Answer({ data }: { data: AskResponse }) {
         </footer>
       </section>
       <h2>Sources the model was given</h2>
+      {data.sources.some((source) => source.followed) && (
+        <p className="hint">
+          The question names two definitions that calls lead between. The sources marked
+          &ldquo;on the call path&rdquo; are those calls, in order; the rest come from the search.
+        </p>
+      )}
       {data.sources.map((source) => (
         <CodeCard
           key={source.number}
           id={`source-${source.number}`}
           hit={source}
-          label={source.cited ? `[${source.number}] cited` : `[${source.number}]`}
+          label={sourceLabel(source)}
           highlighted={source.cited}
         />
       ))}
