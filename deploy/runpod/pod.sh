@@ -6,6 +6,8 @@
 #   deploy/runpod/pod.sh stop      stop them cleanly (do this before stopping the pod)
 #   deploy/runpod/pod.sh status    say what is running
 #   deploy/runpod/pod.sh serve     run the web page and the API
+#   deploy/runpod/pod.sh answers MODEL   answer with a free model served by Ollama
+#                                        ("answers claude" goes back to the paid API)
 #
 # docs/runpod.md is the guide that goes with this script.
 #
@@ -27,6 +29,7 @@ PORT="${CODESEARCH_PORT:-8000}"
 QDRANT_VERSION="v1.19.1"
 UV_VERSION="0.12.22"
 NODE_LINE="latest-v24.x"
+OLLAMA_VERSION="0.40.3"
 
 say() { printf '\n== %s\n' "$*"; }
 die() {
@@ -92,6 +95,15 @@ install_node() {
   rm -f "/tmp/$file"
 }
 
+install_ollama() {
+  command -v ollama >/dev/null && return
+  say "Ollama $OLLAMA_VERSION, for a local answer model"
+  # pciutils: the installer looks for the GPU with lspci.
+  apt-get install -y -q --no-install-recommends pciutils zstd >/dev/null
+  curl --fail --location --silent --show-error https://ollama.com/install.sh |
+    env OLLAMA_VERSION="$OLLAMA_VERSION" sh
+}
+
 # Which build of PyTorch to install, and where the models are told to run.
 choose_device() {
   if [ -n "${CODESEARCH_TORCH:-}" ]; then
@@ -104,6 +116,17 @@ choose_device() {
   # "cuda" and not "auto" on a GPU machine: if the GPU cannot be used, every
   # command stops with an error instead of running at CPU speed on paid time.
   if [ "$TORCH" = "gpu" ]; then DEVICE="${CODESEARCH_DEVICE:-cuda}"; else DEVICE="${CODESEARCH_DEVICE:-cpu}"; fi
+}
+
+# The lines that make the application answer with the local model, once one was chosen.
+answer_settings() {
+  if [ -f "$DATA/answer-model" ]; then
+    echo "export CODESEARCH_ANSWER_PROVIDER=ollama"
+    echo "export CODESEARCH_OLLAMA_MODEL=\"$(cat "$DATA/answer-model")\""
+  else
+    # No local model: clear what an earlier choice left in a terminal that sources this again.
+    echo "unset CODESEARCH_ANSWER_PROVIDER CODESEARCH_OLLAMA_MODEL"
+  fi
 }
 
 write_environment() {
@@ -123,6 +146,10 @@ export TOKENIZERS_PARALLELISM=false
 export CODESEARCH_DEVICE="$DEVICE"
 export CODESEARCH_REPOS_DIR="$DATA/repos"
 export CODESEARCH_WEB_DIR="$APP/web/dist"
+# Where a local answer model keeps its files, if one is used.
+export OLLAMA_MODELS="$DATA/ollama-models"
+export OLLAMA_HOST="127.0.0.1:11434"
+$(answer_settings)
 # Optional and never created by the script: your own keys, one export per line.
 if [ -f "$DATA/secrets.env" ]; then . "$DATA/secrets.env"; fi
 EOF
@@ -201,6 +228,19 @@ start_postgres() {
     as_postgres createdb --owner codesearch codesearch
 }
 
+ollama_ready() { curl --silent --fail --max-time 2 http://127.0.0.1:11434/api/version >/dev/null; }
+
+start_ollama() {
+  ollama_ready && return
+  install -d "$DATA/ollama-models"
+  nohup setsid ollama serve >>"$DATA/logs/ollama.log" 2>&1 &
+  for _ in $(seq 1 30); do
+    ollama_ready && return
+    sleep 1
+  done
+  die "Ollama did not start; see $DATA/logs/ollama.log"
+}
+
 qdrant_ready() { curl --silent --fail --max-time 2 http://127.0.0.1:6333/readyz >/dev/null; }
 
 start_qdrant() {
@@ -240,6 +280,7 @@ start_services() {
   start_postgres
   start_qdrant
   start_redis
+  if [ -f "$DATA/answer-model" ]; then start_ollama; fi
   (cd "$APP" && alembic upgrade head)
   status
 }
@@ -248,6 +289,7 @@ stop_services() {
   local bin
   bin="$(postgres_bin)"
   pkill --full "codesearch serve" 2>/dev/null || true
+  pkill --exact ollama 2>/dev/null || true
   redis-cli -h 127.0.0.1 shutdown nosave >/dev/null 2>&1 || true
   # Qdrant finishes writing what it holds in memory when asked to stop.
   pkill --exact qdrant 2>/dev/null || true
@@ -266,6 +308,10 @@ status() {
   for name in postgres qdrant redis; do
     if "check_$name" >/dev/null 2>&1; then echo "$name: running"; else echo "$name: stopped"; fi
   done
+  if [ -f "$DATA/answer-model" ]; then
+    if ollama_ready; then name="running"; else name="stopped"; fi
+    echo "answer model $(cat "$DATA/answer-model") (Ollama): $name"
+  fi
   if curl --silent --fail --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
     echo "web page and API: running on port $PORT"
   else
@@ -287,6 +333,8 @@ case "$command" in
     install_packages
     install_qdrant
     install_uv
+    # A local answer model chosen earlier: its program is gone with the rest.
+    if [ -f "$DATA/answer-model" ]; then install_ollama; fi
     choose_device
     write_environment
     # shellcheck disable=SC1091
@@ -295,6 +343,29 @@ case "$command" in
     start_services
     check_device
     say "Ready. In every new terminal:  source $DATA/env.sh"
+    ;;
+  answers)
+    [ -f "$DATA/env.sh" ] || die "nothing is installed yet; run: $0 setup"
+    model="${2:-}"
+    [ -n "$model" ] || die "which model? for example: $0 answers qwen3.6:27b"
+    if [ "$model" = "claude" ]; then
+      rm -f "$DATA/answer-model"
+      choose_device
+      write_environment
+      say "Answers will be written by Claude, which needs a key. Now:  source $DATA/env.sh"
+      exit 0
+    fi
+    # shellcheck disable=SC1091
+    . "$DATA/env.sh"
+    install -d "$DATA/logs"
+    install_ollama
+    start_ollama
+    say "Downloading $model (several GB for a large one)"
+    ollama pull "$model"
+    echo "$model" >"$DATA/answer-model"
+    choose_device
+    write_environment
+    say "Answers will be written by $model. Now:  source $DATA/env.sh"
     ;;
   start | stop | status | serve)
     [ -f "$DATA/env.sh" ] || die "nothing is installed yet; run: $0 setup"
@@ -313,7 +384,7 @@ case "$command" in
     esac
     ;;
   *)
-    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

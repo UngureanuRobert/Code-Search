@@ -6,18 +6,21 @@ from pathlib import Path
 
 import pytest
 
+from codesearch.answering import Source
 from codesearch.evaluation import (
     ChainAnswer,
     Target,
     chain_coverage,
     evaluate_chains,
     load_chains,
+    load_gathered,
     render_chain_answers,
     render_chain_records,
     render_chain_report,
+    save_gathered,
 )
 from codesearch.graph import Node, call_chains
-from codesearch.search import Hit
+from codesearch.search import Followed, Hit
 
 
 def node(name: str) -> Node:
@@ -184,3 +187,28 @@ def test_answers_about_chains_are_reported_by_what_they_cite() -> None:
         "| When the sources held it all: cites it all | 33.3% (1/3) | 50.0% (1/2) | 0.0% (0/1) |"
         in report
     )
+
+
+def test_the_sources_of_a_benchmark_are_kept_so_that_a_later_run_need_not_search(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "chains-sources.json"
+    text = 'def a():\n    return b("é")\n'
+    gathered = {
+        "chain-001": (
+            [
+                Source(1, hit("a.py", "a"), text),
+                Source(2, hit("b.py", "b", (4, 6)), "def b(x): ..."),
+            ],
+            Followed(2, "chain"),
+        ),
+        "chain-002": ([Source(1, hit("a.py", "a"), text)], Followed()),
+    }
+
+    assert load_gathered(path, "26d48e0 8") == {}  # nothing kept yet
+    save_gathered(path, "26d48e0 8", gathered)
+
+    assert load_gathered(path, "26d48e0 8") == gathered
+    # Another commit of the repository, or another number of sources: search again.
+    assert load_gathered(path, "0d2dde3 8") == {}
+    assert load_gathered(path, "26d48e0 5") == {}

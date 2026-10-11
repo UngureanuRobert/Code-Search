@@ -72,16 +72,19 @@ def ask(payload: dict[str, Any] | None, stop_reason: str = "end_turn") -> tuple[
 class FakeOllama:
     """Records the request and returns a canned reply, like the Ollama server would."""
 
-    def __init__(self, reply: Mapping[str, Any] | Exception) -> None:
-        self.reply = reply
+    def __init__(self, *replies: Mapping[str, Any] | Exception) -> None:
+        self.replies = list(replies)  # the last one is given again once they run out
         self.url = ""
         self.body: Mapping[str, Any] = {}
+        self.bodies: list[Mapping[str, Any]] = []
 
     def __call__(self, url: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
         self.url, self.body = url, body
-        if isinstance(self.reply, Exception):
-            raise self.reply
-        return self.reply
+        self.bodies.append(body)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
 
 def said(payload: Any, **extra: Any) -> dict[str, Any]:
@@ -97,8 +100,8 @@ def said(payload: Any, **extra: Any) -> dict[str, Any]:
     }
 
 
-def ask_ollama(reply: Mapping[str, Any] | Exception) -> tuple[Any, FakeOllama]:
-    server = FakeOllama(reply)
+def ask_ollama(*replies: Mapping[str, Any] | Exception) -> tuple[Any, FakeOllama]:
+    server = FakeOllama(*replies)
     model = OllamaModel("http://127.0.0.1:11434/", "qwen3.5:4b", post=server)
     return answer_question("How is a request sent?", SOURCES, model=model), server
 
@@ -229,6 +232,28 @@ def test_a_local_answer_that_stops_early_or_is_not_json_is_reported_not_parsed()
     for answer in (cut, garbled, not_an_object):
         assert not answer.answered
         assert "cut off" in answer.text
+
+
+def test_a_local_model_that_ran_on_until_stopped_is_asked_once_more() -> None:
+    # What a small model does now and then: a good start, then one sentence over and over.
+    looping = said(None, done_reason="length", eval_count=800)
+    answer, server = ask_ollama(
+        looping, said({"answered": True, "answer": "It calls send [1].", "citations": [1]})
+    )
+
+    assert answer.answered
+    assert answer.text == "It calls send [1]."
+    assert [body["options"]["temperature"] for body in server.bodies] == [0, 0.4]
+    assert [body["options"]["seed"] for body in server.bodies] == [0, 1]  # repeatable, both
+    assert (answer.input_tokens, answer.output_tokens) == (6200, 940)  # the work of both tries
+
+    still_looping, server = ask_ollama(looping)
+    assert not still_looping.answered
+    assert "cut off" in still_looping.text
+    assert len(server.bodies) == 2  # once more, not for ever
+
+    _, server = ask_ollama(said({"answered": False, "answer": "No.", "citations": []}))
+    assert len(server.bodies) == 1  # an answer that ended by itself is not asked for again
 
 
 def test_a_local_model_that_cites_nothing_real_is_not_counted_as_answered() -> None:

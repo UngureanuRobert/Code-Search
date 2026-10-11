@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import statistics
 import time
@@ -15,7 +16,7 @@ from sqlalchemy import Connection
 
 from codesearch import store
 from codesearch.answering import Answer, Source
-from codesearch.search import CommitHit, Hit
+from codesearch.search import CommitHit, Followed, Hit
 from codesearch.timing import Stages
 
 Search = Callable[[str], list[Hit]]
@@ -529,6 +530,51 @@ def evaluate_answers(
         records.append(record)
         on_record(record)
     return records
+
+
+Gathered = dict[str, tuple[list[Source], Followed]]
+
+
+def save_gathered(
+    path: Path, key: str, gathered: Mapping[str, tuple[Sequence[Source], Followed]]
+) -> None:
+    """Keep what each question's answer is written from, so a later run need not search again.
+
+    Asking a local model takes minutes a question and is interrupted sooner or
+    later; the search before it takes long enough not to repeat every time.
+    ``key`` names what the sources depend on: they are only read back for the same key.
+    """
+    questions = {
+        key: {
+            "followed": [followed.count, followed.layout],
+            "sources": [
+                {
+                    "number": source.number,
+                    "text": source.text,
+                    "hit": dataclasses.asdict(source.hit),
+                }
+                for source in sources
+            ],
+        }
+        for key, (sources, followed) in gathered.items()
+    }
+    path.write_text(json.dumps({"key": key, "questions": questions}), encoding="utf-8")
+
+
+def load_gathered(path: Path, key: str) -> Gathered:
+    """What `save_gathered` kept under this key; nothing if it was kept under another."""
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("key") != key:
+        return {}
+    return {
+        key: (
+            [Source(item["number"], Hit(**item["hit"]), item["text"]) for item in entry["sources"]],
+            Followed(*entry["followed"]),
+        )
+        for key, entry in data["questions"].items()
+    }
 
 
 def _share(part: int, whole: int) -> str:

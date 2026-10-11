@@ -36,3 +36,7 @@ repos/
 .idea/
 .DS_Store
 Thumbs.db
+
+# What the answer benchmarks gathered for each question, kept so that an
+# interrupted run does not search again. Copies of indexed code, not results.
+benchmarks/results/*-sources.json

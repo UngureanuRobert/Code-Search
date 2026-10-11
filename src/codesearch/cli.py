@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NoReturn
 
@@ -18,7 +18,7 @@ from codesearch.languages import detect_language
 
 if TYPE_CHECKING:
     from codesearch.answering import Source
-    from codesearch.evaluation import Chain, ChainResult, ChainTargets
+    from codesearch.evaluation import Chain, ChainResult, ChainTargets, Gathered
     from codesearch.llm import ChatModel
     from codesearch.models import LocalEmbedder
     from codesearch.search import Followed, HistorySearcher, Searcher
@@ -503,9 +503,11 @@ def evaluate_answer_quality(
     from codesearch.evaluation import (
         AnswerRecord,
         evaluate_answers,
+        load_gathered,
         load_questions,
         render_answer_report,
         resolve_targets,
+        save_gathered,
     )
     from codesearch.search import Followed
 
@@ -525,28 +527,37 @@ def evaluate_answer_quality(
     pending = [question for question in questions if question.id not in answered]
     typer.echo(f"{len(done)} answers kept from an earlier run, {len(pending)} to ask")
 
-    searcher = _open_searcher(name, with_reranker=True)
     engine = store.get_engine()
     with engine.connect() as connection:
         snapshot = store.find_snapshot(connection, name)
-        assert snapshot is not None
+        if snapshot is None:
+            _fail(f"{name!r} is not indexed")
         targets = {q.id: resolve_targets(connection, snapshot.id, q) for q in questions}
 
-    # Every question's sources are gathered first and the answers asked for
-    # afterwards, so that the search models and a local answer model are never
-    # in memory together: on a laptop the two do not fit.
-    chains: dict[str, Followed] = {}
-    gathered: dict[str, list[Source]] = {}
-    for question in pending:
-        # The same sources `ask` gives the model, calls followed included.
-        hits, chains[question.text] = searcher.sources(question.text, sources)
-        with engine.connect() as connection:
-            rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
-        texts = [str(rows[hit.chunk_id]["text"]) for hit in hits]
-        gathered[question.text] = number_sources(hits, texts)
-    typer.echo(f"sources gathered for {len(gathered)} questions; asking {model.name}")
-    del searcher
-    gc.collect()
+    # Every question's sources are gathered first, kept on disk, and the answers
+    # asked for afterwards. The search models and a local answer model are then
+    # never in memory together, which on a laptop they do not fit, and a run
+    # that is interrupted does not search again.
+    sources_path = output.with_name(f"{output.stem}-sources.json")
+    key = f"{snapshot.commit_sha} {sources}"
+    stored = load_gathered(sources_path, key) if resume else {}
+    unsearched = [question for question in pending if question.id not in stored]
+    if unsearched:
+        searcher = _open_searcher(name, with_reranker=True)
+        for question in unsearched:
+            # The same sources `ask` gives the model, calls followed included.
+            hits, followed = searcher.sources(question.text, sources)
+            with engine.connect() as connection:
+                rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
+            texts = [str(rows[hit.chunk_id]["text"]) for hit in hits]
+            stored[question.id] = (number_sources(hits, texts), followed)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        save_gathered(sources_path, key, stored)
+        del searcher
+        gc.collect()
+    gathered = {question.text: stored[question.id][0] for question in pending}
+    chains = {question.text: stored[question.id][1] for question in pending}
+    typer.echo(f"sources ready for {len(gathered)} questions; asking {model.name}")
 
     def answer(question: str, given: Sequence[Source]) -> Answer:
         try:
@@ -695,6 +706,10 @@ def evaluate_chains_benchmark(
             "Needs --output; a run that was interrupted continues where it stopped.",
         ),
     ] = False,
+    resume: Annotated[
+        bool,
+        typer.Option(help="Keep the sources and the answers an interrupted run already recorded."),
+    ] = True,
 ) -> None:
     """Measure whether the sources of an answer hold the calls a question asks about."""
     import dataclasses
@@ -707,9 +722,11 @@ def evaluate_chains_benchmark(
         ChainAnswer,
         chain_coverage,
         load_chains,
+        load_gathered,
         render_chain_answers,
         render_chain_records,
         render_chain_report,
+        save_gathered,
     )
 
     if answers and output is None:
@@ -721,7 +738,7 @@ def evaluate_chains_benchmark(
     if model is not None and output is not None:
         slug = model.name.replace(":", "-")
         log_path = output.with_name(f"{output.stem}-answers-{slug}.jsonl")
-        if log_path.exists():
+        if resume and log_path.exists():
             known = {chain.id for chain in chains}
             for line in log_path.read_text(encoding="utf-8").splitlines():
                 fields = json.loads(line)
@@ -730,20 +747,31 @@ def evaluate_chains_benchmark(
     kept = {record.id for record in done}
     pending = [chain for chain in chains if model is not None and chain.id not in kept]
 
-    # The search models are used and let go of inside this call. What each
-    # answer is written from is gathered there too, before the answer model is
-    # loaded: on a laptop the two do not fit in memory together.
-    commit, targets, results, given = _search_chains(name, chains, sources, pending)
-    gc.collect()
-    report = render_chain_report(
-        f"Chains of calls in {name} at {commit[:12]}", chains, sources, results
-    )
-    typer.echo("\n" + report)
-    if output is not None:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report, encoding="utf-8")
-        output.with_suffix(".jsonl").write_text(
-            render_chain_records(chains, results), encoding="utf-8"
+    commit, targets = _chain_targets(name, chains)
+    key = f"{commit} {sources}"
+    given: Gathered = {}
+    if model is not None and output is not None and resume:
+        given = load_gathered(output.with_name(f"{output.stem}-sources.json"), key)
+    if model is None or any(chain.id not in given for chain in pending):
+        # The search models are used and let go of inside this call. What each
+        # answer is written from is gathered there too, before the answer model
+        # is loaded: on a laptop the two do not fit in memory together.
+        results, given = _search_chains(name, chains, targets, sources, chains if model else [])
+        gc.collect()
+        title = f"Chains of calls in {name} at {commit[:12]}"
+        report = render_chain_report(title, chains, sources, results)
+        typer.echo("\n" + report)
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(report, encoding="utf-8")
+            output.with_suffix(".jsonl").write_text(
+                render_chain_records(chains, results), encoding="utf-8"
+            )
+            if model is not None:
+                save_gathered(output.with_name(f"{output.stem}-sources.json"), key, given)
+    else:
+        typer.echo(
+            "the sources of every question are kept from an earlier run: not searching again"
         )
     if model is None or output is None:
         return
@@ -782,29 +810,37 @@ def evaluate_chains_benchmark(
     log_path.with_suffix(".md").write_text(section, encoding="utf-8")
 
 
-def _search_chains(
-    name: str, chains: Sequence[Chain], sources: int, to_answer: Sequence[Chain]
-) -> tuple[
-    str,
-    dict[str, ChainTargets],
-    dict[str, ChainResult],
-    dict[str, tuple[list[Source], Followed]],
-]:
-    """Measure the sources of every chain question, and gather those of the ones to answer."""
+def _chain_targets(name: str, chains: Sequence[Chain]) -> tuple[str, dict[str, ChainTargets]]:
+    """The indexed commit, and where in it the definitions each chain question needs are."""
     from codesearch import store
-    from codesearch.answering import number_sources
-    from codesearch.evaluation import Search, evaluate_chains, resolve_chain_targets
-    from codesearch.search import Hit
+    from codesearch.evaluation import resolve_chain_targets
 
-    searcher = _open_searcher(name, with_reranker=True)
-    engine = store.get_engine()
-    with engine.connect() as connection:
+    with store.get_engine().connect() as connection:
         snapshot = store.find_snapshot(connection, name)
-        assert snapshot is not None
+        if snapshot is None:
+            _fail(f"{name!r} is not indexed; run `codesearch index <path> --repo {name}`")
         try:
             targets = {c.id: resolve_chain_targets(connection, snapshot.id, c) for c in chains}
         except ValueError as error:
             _fail(f"the benchmark does not match the index: {error}")
+    return snapshot.commit_sha, targets
+
+
+def _search_chains(
+    name: str,
+    chains: Sequence[Chain],
+    targets: Mapping[str, ChainTargets],
+    sources: int,
+    to_answer: Sequence[Chain],
+) -> tuple[dict[str, ChainResult], Gathered]:
+    """Measure the sources of every chain question, and gather those of the ones to answer."""
+    from codesearch import store
+    from codesearch.answering import number_sources
+    from codesearch.evaluation import Search, evaluate_chains
+    from codesearch.search import Hit
+
+    searcher = _open_searcher(name, with_reranker=True)
+    engine = store.get_engine()
 
     # Both ways start from the same reranked search, which is the slow part: do it once.
     searched: dict[str, list[Hit]] = {}
@@ -821,14 +857,14 @@ def _search_chains(
         ),
     }
     results = evaluate_chains(chains, targets, modes, echo=typer.echo)
-    given = {}
+    given: Gathered = {}
     for chain in to_answer:
         hits, followed = searcher.with_calls(chain.text, search(chain.text), sources)
         with engine.connect() as connection:
             rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
         texts = [str(rows[hit.chunk_id]["text"]) for hit in hits]
         given[chain.id] = (number_sources(hits, texts), followed)
-    return snapshot.commit_sha, targets, results, given
+    return results, given
 
 
 @app.command("eval-history")

@@ -36,7 +36,15 @@ _OLLAMA_TIMEOUT_SECONDS = 1800
 # with room for the answer, and never left to the server's default.
 _OLLAMA_MIN_CONTEXT = 8192
 _OLLAMA_MAX_CONTEXT = 32768
-_OLLAMA_ANSWER_TOKENS = 2048
+# An answer is a paragraph or two. A small model that loses its way writes until
+# it is stopped, at a few tokens a second, so it is stopped early; what it
+# wrote is then reported as cut off, not shown as an answer.
+_OLLAMA_ANSWER_TOKENS = 800
+# A small model sometimes starts an answer well and then repeats one sentence
+# until it is stopped. Asked again with some chance in its choice of words it
+# rarely does; the seed is fixed, so the second try is as repeatable as the first.
+# (Penalising repetition instead makes it avoid the very names the answer is about.)
+_OLLAMA_SECOND_TRY = {"temperature": 0.4, "seed": 1}
 # A rough figure for code and prose alike; only used to size the window.
 _CHARACTERS_PER_TOKEN = 3
 
@@ -149,6 +157,23 @@ class OllamaModel:
         self._post = post
 
     def ask(self, system: str, prompt: str, schema: Mapping[str, Any]) -> Reply:
+        # The same question should get the same answer.
+        reply = self._ask(system, prompt, schema, {"temperature": 0, "seed": 0})
+        if reply.stopped != "cut":
+            return reply
+        again = self._ask(system, prompt, schema, _OLLAMA_SECOND_TRY)
+        # Both tries were work the machine did.
+        return Reply(
+            again.data,
+            again.stopped,
+            again.model,
+            reply.input_tokens + again.input_tokens,
+            reply.output_tokens + again.output_tokens,
+        )
+
+    def _ask(
+        self, system: str, prompt: str, schema: Mapping[str, Any], sampling: Mapping[str, Any]
+    ) -> Reply:
         body = {
             "model": self.name,
             "messages": [
@@ -163,9 +188,7 @@ class OllamaModel:
             "options": {
                 "num_ctx": context_window(system, prompt),
                 "num_predict": _OLLAMA_ANSWER_TOKENS,
-                # The same question should get the same answer.
-                "temperature": 0,
-                "seed": 0,
+                **sampling,
             },
         }
         try:
