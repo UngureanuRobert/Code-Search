@@ -374,6 +374,43 @@ graph, so the graph is measured against paths it did not produce:
   question that names none ("what happens when I make a request?") is answered
   from search alone, as before.
 
+Then the answers. A free model small enough for a laptop without a GPU
+(`qwen2.5-coder:3b`, 3 billion parameters, served by Ollama) answered the 90
+questions from those sources
+([report](benchmarks/results/httpx-chains-answers-qwen2.5-coder-3b.md)):
+
+| | All | One function between | Two between | What a function calls |
+|---|---:|---:|---:|---:|
+| Answered | 100% (90/90) | 100% | 100% | 100% |
+| Names, in its text, every function it has to | 93.3% (84/90) | 100% | 100% | 80.0% |
+| Cites every one of them | 87.8% (79/90) | 92.5% | 95.0% | 76.7% |
+
+- An answer takes about 50 seconds on that laptop: 2,200 tokens to read at 57
+  a second, 175 to write at 15 a second. It costs nothing and nothing leaves
+  the machine.
+- The prompt tells the model what the graph found, by name: "`Client.get`
+  calls `Client.request`, which calls `Client.send`". At first it only said
+  that the first sources were a chain, in order. On the 26 questions answered
+  both ways, that gave 16 answers, 14 of which named the right functions, and
+  3 that never ended; with the names, 26 answers, all 26 naming them, none
+  unfinished. A model this small does not work a chain out from eight pieces
+  of code, but it explains one it is given and cites the code for it.
+- A small model sometimes starts well and then repeats one sentence until it
+  is stopped. The text of a local answer is limited in length while it is
+  written, what it repeats is dropped, and an answer that was cut off anyway
+  is asked for once more with a little chance in its choice of words (and a
+  fixed seed, so that it is still repeatable). Penalising repetition was
+  tried and made the model avoid the very names the answer is about.
+- Lists of what a function calls are where it is weakest: it names the
+  functions the prompt lists but cites fewer of their sources, and of 7 or 8
+  calls only 5 have a source at all.
+- The names in the prompt come from this project's graph. Where the graph is
+  wrong the answer will be too; how often that is, is in the table above.
+  And a name in the text and a citation are what can be checked without
+  reading: whether the sentences around them are right was read for a few
+  answers, not measured.
+- Claude was not asked these questions: 90 paid answers, about $2.
+
 ### Incremental indexing
 
 - Four commits that add, change, move and delete files, applied one by one,

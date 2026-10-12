@@ -310,6 +310,29 @@ def test_a_local_model_that_ran_on_until_stopped_is_asked_once_more() -> None:
     assert len(server.bodies) == 1  # an answer that ended by itself is not asked for again
 
 
+def server_error(code: int, body: bytes) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("http://x", code, "error", cast(Any, {}), io.BytesIO(body))
+
+
+def test_the_servers_own_stop_for_a_looping_model_gets_the_second_try_too() -> None:
+    # What Ollama answered for one benchmark question, every time it was asked.
+    stopped = server_error(500, b'{"error":"prediction aborted, token repeat limit reached"}')
+    answer, server = ask_ollama(
+        stopped, said({"answered": True, "answer": "It calls send [1].", "citations": [1]})
+    )
+
+    assert answer.answered
+    assert [body["options"]["seed"] for body in server.bodies] == [0, 1]
+
+    # Any other failure of the server is reported with what the server said.
+    broken = FakeOllama(server_error(500, b'{"error":"model runner has unexpectedly stopped"}'))
+    with pytest.raises(ModelError, match=r"HTTP 500\): model runner has unexpectedly stopped"):
+        OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=broken).ask("s", "p", {})
+    silent = FakeOllama(server_error(503, b"busy"))
+    with pytest.raises(ModelError, match=r"HTTP 503\)$"):
+        OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=silent).ask("s", "p", {})
+
+
 def test_a_local_model_that_cites_nothing_real_is_not_counted_as_answered() -> None:
     answer, _ = ask_ollama(said({"answered": True, "answer": "See [6].", "citations": [6, "2"]}))
 

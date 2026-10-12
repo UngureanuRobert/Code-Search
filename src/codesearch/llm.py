@@ -200,7 +200,12 @@ class OllamaModel:
         try:
             reply = self._post(self._url, body)
         except urllib.error.HTTPError as error:
-            raise ModelError(self._explain(error)) from error
+            said = _server_message(error)
+            if "repeat limit" in said:
+                # The server's own stop for a model that writes one token for
+                # ever: the same failure as running into the length limit.
+                return Reply(None, "cut", self.name, 0, 0)
+            raise ModelError(self._explain(error, said)) from error
         except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
             raise ModelError(
                 f"could not reach Ollama at {self._url.removesuffix('/api/chat')}; "
@@ -231,13 +236,21 @@ class OllamaModel:
         }
         return Reply(tidy, "done", model, *usage)
 
-    def _explain(self, error: urllib.error.HTTPError) -> str:
+    def _explain(self, error: urllib.error.HTTPError, said: str) -> str:
         if error.code == 404:
             return f"Ollama does not have the model {self.name}; run `ollama pull {self.name}`"
-        return f"Ollama returned an error (HTTP {error.code})"
+        return f"Ollama returned an error (HTTP {error.code})" + (f": {said[:200]}" if said else "")
 
     def cost(self, input_tokens: int, output_tokens: int) -> float:
         return 0.0
+
+
+def _server_message(error: urllib.error.HTTPError) -> str:
+    """What Ollama says went wrong, from the body of an error reply; empty if it does not say."""
+    try:
+        return str(json.loads(error.read()).get("error", ""))
+    except (ValueError, AttributeError, OSError):
+        return ""
 
 
 def bounded(schema: Mapping[str, Any]) -> dict[str, Any]:
