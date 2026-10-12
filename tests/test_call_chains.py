@@ -11,6 +11,7 @@ from codesearch.evaluation import (
     ChainAnswer,
     Target,
     chain_coverage,
+    chain_naming,
     evaluate_chains,
     load_chains,
     load_gathered,
@@ -187,6 +188,32 @@ def test_answers_about_chains_are_reported_by_what_they_cite() -> None:
         "| When the sources held it all: cites it all | 33.3% (1/3) | 50.0% (1/2) | 0.0% (0/1) |"
         in report
     )
+
+
+def test_an_answer_about_calls_is_also_checked_for_the_names_it_gives(tmp_path: Path) -> None:
+    path = tmp_path / "chains.toml"
+    path.write_text(CHAINS, encoding="utf-8")
+    one, two = load_chains(path)
+
+    assert chain_naming("`a` calls `b`, which calls `c` [1][2].", one) == 1.0
+    assert chain_naming("`a` reaches `c` through a helper [1][2].", one) == 0.0
+    # The last part of a name is enough, but only as a whole word.
+    assert chain_naming("It goes through `Thing.b` and then `c`.", two) == 1.0
+    assert chain_naming("It goes through `bb` and then `c`.", two) == 0.5
+
+    def record(name: str, text: str, answered: bool = True) -> ChainAnswer:
+        return ChainAnswer(name, "between", 1.0, answered, 1.0, "qwen-test", 3000, 100, text)
+
+    report = render_chain_answers(
+        "qwen-test",
+        [
+            record("chain-001", "`a` calls `b`, which calls `c`."),
+            # Cites the right sources and says nothing of how: not what was asked for.
+            record("chain-002", "See the sources."),
+        ],
+        [one, two],
+    )
+    assert "| Names in its text every function it has to | 50.0% (1/2) | 50.0% (1/2) |" in report
 
 
 def test_the_sources_of_a_benchmark_are_kept_so_that_a_later_run_need_not_search(

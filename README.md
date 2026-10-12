@@ -43,9 +43,21 @@ GPU:
 Without a GPU, searching by name is immediate and searching by meaning with
 the reranker takes several seconds.
 
-The Ask tab calls a paid API and is switched off until there is a key: copy
-`.env.example` to `.env`, set `ANTHROPIC_API_KEY`, and start again. The page
-states the cost (about two cents a question) next to the button.
+The Ask tab needs a language model to write the answer and is switched off
+until it has one. Copy `.env.example` to `.env` and choose:
+
+- **a free model on your own machine**, served by [Ollama](https://ollama.com):
+  `ollama pull qwen2.5-coder:3b`, then set `CODESEARCH_ANSWER_PROVIDER=ollama`.
+  Nothing leaves the machine. Tried with the application started from the
+  command line next to Ollama, and on a rented GPU
+  ([docs/runpod.md](docs/runpod.md), step 10); not tried from inside the
+  Docker containers, which would need `CODESEARCH_OLLAMA_URL` to point at the
+  machine Ollama runs on;
+- **Claude, through the paid API**: set `ANTHROPIC_API_KEY`.
+
+The page says next to the button which of the two it is and what an answer
+costs: nothing, or about two cents. [Answers](#answers) has what each was
+measured to do.
 
 ### The page
 
@@ -653,6 +665,7 @@ src/codesearch/
   github.py       read issues and pull requests from the GitHub API
   search.py       symbol, keyword and semantic search, fusion, reranking
   answering.py    answers from retrieved sources, with checked citations
+  llm.py          the model that writes an answer: Claude, or one served by Ollama
   evaluation.py   benchmarks: questions, hit rules, Recall@K, MRR
   service.py      what the application can do, behind one object
   timing.py       how long each stage of a request took

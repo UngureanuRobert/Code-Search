@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import statistics
 import time
 import tomllib
@@ -268,9 +269,37 @@ class ChainAnswer:
     text: str = ""
 
 
-def render_chain_answers(model: str, records: Sequence[ChainAnswer]) -> str:
-    """What the answers did with the chains they were given, as a Markdown section."""
+def chain_naming(text: str, chain: Chain) -> float:
+    """Of the functions an answer has to talk about, the share its text names.
+
+    A citation says where to look; this says whether the answer itself tells
+    the reader which functions are involved. A method counts by the last part
+    of its name (``aclose`` for ``Response.aclose``), which is how prose
+    refers to it. Where there are several paths, the best told one counts.
+    """
+
+    def share(path: Sequence[str]) -> float:
+        names = [name.rpartition("::")[2].rpartition(".")[2] for name in path]
+        told = [
+            re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) is not None
+            for name in names
+        ]
+        return sum(told) / len(told) if told else 1.0
+
+    return max((share(path) for path in chain.paths), default=1.0)
+
+
+def render_chain_answers(
+    model: str, records: Sequence[ChainAnswer], chains: Sequence[Chain] = ()
+) -> str:
+    """What the answers did with the chains they were given, as a Markdown section.
+
+    With ``chains``, the questions the records answer, it also says how many
+    answers name in their text every function they have to.
+    """
     categories = list(dict.fromkeys(record.category for record in records))
+    asked = {chain.id: chain for chain in chains}
+    named = {r.id: chain_naming(r.text, asked[r.id]) for r in records if r.id in asked}
 
     def row(name: str, value: Callable[[Sequence[ChainAnswer]], str]) -> str:
         groups = [[r for r in records if r.category == category] for category in categories]
@@ -303,6 +332,16 @@ def render_chain_answers(model: str, records: Sequence[ChainAnswer]) -> str:
             ),
         ),
     ]
+    if named:
+        lines.append(
+            row(
+                "Names in its text every function it has to",
+                lambda group: _share(
+                    sum(named[r.id] == 1.0 for r in group if r.answered and r.id in named),
+                    sum(r.id in named for r in group),
+                ),
+            )
+        )
     return "\n".join(lines) + "\n"
 
 

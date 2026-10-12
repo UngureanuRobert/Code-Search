@@ -805,7 +805,7 @@ def evaluate_chains_benchmark(
             typer.echo(f"{chain.id}: cites {record.cited:.0%} of what it needs")
     order = {chain.id: position for position, chain in enumerate(chains)}
     records.sort(key=lambda record: order[record.id])
-    section = render_chain_answers(model.name, records)
+    section = render_chain_answers(model.name, records, chains)
     typer.echo("\n" + section)
     log_path.with_suffix(".md").write_text(section, encoding="utf-8")
 
