@@ -62,14 +62,15 @@ function Answer({ data }: { data: AskResponse }) {
         )}
         <footer className="muted">
           {data.model} · {data.input_tokens.toLocaleString()} tokens in,{" "}
-          {data.output_tokens.toLocaleString()} out · this answer cost {formatCost(data.cost_usd)}
+          {data.output_tokens.toLocaleString()} out ·{" "}
+          {data.cost_usd > 0 ? `this answer cost ${formatCost(data.cost_usd)}` : "this answer was free"}
         </footer>
       </section>
       <h2>Sources the model was given</h2>
       {data.sources.some((source) => source.followed) && (
         <p className="hint">
-          The question names two definitions that calls lead between. The sources marked
-          &ldquo;on the call path&rdquo; are those calls, in order; the rest come from the search.
+          The sources marked &ldquo;on the call path&rdquo; come from the call graph: the calls
+          the question asks about, in order. The rest come from the search.
         </p>
       )}
       {data.sources.map((source) => (

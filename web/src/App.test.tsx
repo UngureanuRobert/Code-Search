@@ -210,7 +210,7 @@ describe("the page", () => {
     expect(await within(panel).findByText("[1] cited, on the call path")).toBeTruthy();
     expect(within(panel).getByText("[2] on the call path")).toBeTruthy();
     expect(within(panel).getByText("[3]")).toBeTruthy();
-    expect(within(panel).getByText(/names two definitions that calls lead between/)).toBeTruthy();
+    expect(within(panel).getByText(/come from the call graph/)).toBeTruthy();
   });
 
   it("says that a local model is free and slow, and asks without quoting a price", async () => {
@@ -225,6 +225,8 @@ describe("the page", () => {
     await user.click(within(panel).getByRole("button", { name: "Ask (free)" }));
 
     expect(await within(panel).findByText("[1] cited")).toBeTruthy();
+    expect(within(panel).getByText(/this answer was free/)).toBeTruthy();
+    expect(within(panel).queryByText(/this answer cost/)).toBeNull();
   });
 
   it("switches asking off when the server has no API key", async () => {

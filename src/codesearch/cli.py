@@ -559,13 +559,18 @@ def evaluate_answer_quality(
     chains = {question.text: stored[question.id][1] for question in pending}
     typer.echo(f"sources ready for {len(gathered)} questions; asking {model.name}")
 
-    def answer(question: str, given: Sequence[Source]) -> Answer:
+    unasked: list[str] = []
+
+    def answer(question: str, given: Sequence[Source]) -> Answer | None:
         try:
             followed = chains.get(question, Followed())
             return answer_question(question, given, model=model, followed=followed)
         except llm.ModelError as error:
-            # One failed call must not lose an hour of work: record it and go on.
-            return Answer(f"model error: {error}", False, (), (), "-", 0, 0)
+            # One failed call must not lose an hour of work, and is not an
+            # answer either: say so, go on, and let the next run ask again.
+            typer.echo(f"could not ask: {error}")
+            unasked.append(question)
+            return None
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a" if done else "w", encoding="utf-8") as log:
@@ -577,6 +582,8 @@ def evaluate_answer_quality(
             typer.echo(f"{record.id}: {state}")
 
         records = done + evaluate_answers(pending, targets, gathered.__getitem__, answer, keep)
+    if unasked:
+        typer.echo(f"{len(unasked)} questions could not be asked; run this again to ask them")
 
     order = {question.id: position for position, question in enumerate(questions)}
     records.sort(key=lambda record: order[record.id])

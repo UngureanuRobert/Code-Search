@@ -543,14 +543,20 @@ def evaluate_answers(
     questions: Sequence[Question],
     targets: Mapping[str, Sequence[Target]],
     retrieve: Callable[[str], Sequence[Source]],
-    answer: Callable[[str, Sequence[Source]], Answer],
+    answer: Callable[[str, Sequence[Source]], Answer | None],
     on_record: Callable[[AnswerRecord], None] = lambda record: None,
 ) -> list[AnswerRecord]:
-    """Answer every question and check what each answer cites."""
+    """Answer every question and check what each answer cites.
+
+    ``answer`` gives None for a question the model could not be asked at all.
+    No record is made of it: that is a failure of the machine, not an answer.
+    """
     records = []
     for question in questions:
         sources = retrieve(question.text)
         result = answer(question.text, sources)
+        if result is None:
+            continue
         expected = targets[question.id]
         record = AnswerRecord(
             id=question.id,
@@ -629,6 +635,8 @@ def render_answer_report(
 ) -> str:
     """The answer evaluation as Markdown. Prices are dollars per million tokens."""
     answered = [record for record in records if record.answered]
+    # A model may say it has no answer and cite a source all the same: not an answer.
+    good = [record for record in answered if record.cited_correctly]
     found = [record for record in records if record.retrieved]
     missing = [record for record in records if not record.retrieved]
     tokens_in = sum(record.input_tokens for record in records)
@@ -639,15 +647,15 @@ def render_answer_report(
         ("Answered", _share(len(answered), len(records))),
         (
             "Citation accuracy: answers that cite a correct source",
-            _share(sum(record.cited_correctly for record in answered), len(answered)),
+            _share(len(good), len(answered)),
         ),
         (
             "End to end: questions answered with a correct citation",
-            _share(sum(record.cited_correctly for record in records), len(records)),
+            _share(len(good), len(records)),
         ),
         (
             "When a correct source was retrieved: answered and cited it",
-            _share(sum(record.cited_correctly for record in found), len(found)),
+            _share(sum(record.retrieved for record in good), len(found)),
         ),
         (
             "When no correct source was retrieved: declined to answer",

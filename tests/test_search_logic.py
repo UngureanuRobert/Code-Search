@@ -188,6 +188,9 @@ def test_answers_are_scored_by_what_they_cite() -> None:
         return Answer("not enough", False, (), (), "m", 100, 10)
 
     records = evaluate_answers(questions, targets, retrieve, answer)
+    # A question the model could not be asked at all leaves no record: it is
+    # asked again by the next run instead of counting as a wrong answer.
+    assert evaluate_answers(questions, targets, retrieve, lambda question, sources: None) == []
 
     assert [r.retrieved for r in records] == [True, True, False]
     assert [r.answered for r in records] == [True, True, False]
