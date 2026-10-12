@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     answer_provider: Literal["anthropic", "ollama"] = "anthropic"
     answer_model: str = "claude-opus-5-5"
     ollama_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "qwen3.5:4b"
+    ollama_model: str = "qwen2.5-coder:3b"
     # Read under its usual name, without the prefix: it is the variable the
     # Anthropic SDK itself looks for. SecretStr keeps it out of logs and reprs.
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")

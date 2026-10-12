@@ -253,6 +253,36 @@ the results were read: at least 90% of answers cite a correct source.
   questions, so the answers should be no worse. That was not measured: the
   run costs about $2.50.
 
+**With a free model.** The same questions and the same eight sources, with
+the answer written by `qwen2.5-coder:3b` (3 billion parameters, 1.9 GB) on the
+laptop itself, through [Ollama](https://ollama.com). On the second set
+([report](benchmarks/results/answers-httpx-holdout-qwen2.5-coder-3b.md)):
+
+| | Claude Opus | qwen2.5-coder:3b |
+|---|---:|---:|
+| Answered, citing a correct source | 94.1% (32/34) | 85.3% (29/34) |
+| When a correct source was retrieved | 100% (32/32) | 90.6% (29/32) |
+| Citations that match no source | 0 | 0 |
+| An answer takes | about 6 s | about 45 s on a laptop CPU |
+| Cost of the run | $0.73 | nothing |
+
+- Three more questions lost than Claude. In all three a source held the
+  answer and the model declared that it had none; in one of them it wrote the
+  answer all the same. It invented no citation.
+- A citation that checks out says where to look, not that every sentence is
+  right, and this is where a 3B model differs most from Claude. One answer
+  read in full (how `Response.close` ends up in `SyncByteStream.close`) had
+  the chain right and cited it, and added two things that are not so: that
+  `SyncByteStream.close` raises `NotImplementedError`, and that
+  `SyncByteStream` is a subclass of `ByteStream`. With a model this small,
+  open the lines it cites.
+- A correct source is among the eight for 32 of the 34 questions, as it was
+  before calls were put among the sources.
+- What is free is the model, not the electricity or the wait: without a GPU
+  an answer takes most of a minute, where Claude takes six seconds. A larger
+  free model on a rented GPU is set up by one command
+  ([docs/runpod.md](docs/runpod.md), step 10) and was not measured.
+
 ### Reference graph
 
 Every call the resolver handles was compared with what
@@ -620,7 +650,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 10 | Hardening: safe writes to both stores, one indexer per repository, push order, `verify` | done |
 | 11 | Better results: test files left out of the combined search; calls on a variable resolved through what it holds | done |
 | 12 | Running on a rented GPU: device setting, GPU build of PyTorch, an install script for a machine without Docker, a step-by-step guide | done, except on a real GPU |
-| 13 | Following calls: the chain between two definitions a question names is among the sources of its answer. Then answers from a free model | first part done; free models not started |
+| 13 | Following calls: the calls a question asks about are among the sources of its answer. Answers from a free model on the machine itself, measured against the paid one | done; a larger free model on a GPU not measured |
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.

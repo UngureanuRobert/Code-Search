@@ -347,7 +347,7 @@ case "$command" in
   answers)
     [ -f "$DATA/env.sh" ] || die "nothing is installed yet; run: $0 setup"
     model="${2:-}"
-    [ -n "$model" ] || die "which model? for example: $0 answers qwen3.6:27b"
+    [ -n "$model" ] || die "which model? for example: $0 answers qwen3.5:9b"
     if [ "$model" = "claude" ]; then
       rm -f "$DATA/answer-model"
       choose_device
