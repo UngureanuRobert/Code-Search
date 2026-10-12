@@ -96,15 +96,15 @@ def build_prompt(
     parts = []
     if followed.count > 1 and followed.layout == "chain":
         parts.append(
-            f"Sources 1 to {followed.count} are consecutive steps of a chain of calls found in "
-            "the repository's call graph, in order: each calls the next. The other sources are "
-            "search results.\n"
+            f"{_chains(followed.calls)}Sources 1 to {followed.count} are consecutive steps of a "
+            "chain of calls found in the repository's call graph, in order: each calls the "
+            "next. The other sources are search results.\n"
         )
     elif followed.count > 1 and followed.layout == "calls":
         parts.append(
-            f"Source 1 is the function the question names. Sources 2 to {followed.count} are "
-            "functions it calls, in the order of the calls, found in the repository's call "
-            "graph. The other sources are search results.\n"
+            f"{_called(followed.calls)}Source 1 is the function the question names. Sources 2 "
+            f"to {followed.count} are functions it calls, in the order of the calls, found in "
+            "the repository's call graph. The other sources are search results.\n"
         )
     for source in sources:
         location = f"{source.hit.path}, lines {source.hit.start_line}-{source.hit.end_line}"
@@ -113,6 +113,30 @@ def build_prompt(
         parts.append(source.text.rstrip("\n"))
         parts.append("</source>")
     return "\n".join(parts) + f"\n\nQuestion: {question}"
+
+
+def _chains(calls: Sequence[Sequence[str]]) -> str:
+    """The chains the graph found, by name: a small model does not work them out from the code."""
+    ways = [
+        f"`{chain[0]}` calls " + ", which calls ".join(f"`{name}`" for name in chain[1:])
+        for chain in calls
+        if len(chain) > 1
+    ]
+    if not ways:
+        return ""
+    return f"According to the repository's call graph, {'; and '.join(ways)}. "
+
+
+def _called(calls: Sequence[Sequence[str]]) -> str:
+    """Everything the function calls, by name: more than there may be room to show."""
+    if not calls or len(calls[0]) < 2:
+        return ""
+    function, *called = calls[0]
+    listed = ", ".join(f"`{name}`" for name in called)
+    return (
+        f"According to the repository's call graph, `{function}` calls, in this order: "
+        f"{listed}. Not all of them need be among the sources. "
+    )
 
 
 def check_citations(

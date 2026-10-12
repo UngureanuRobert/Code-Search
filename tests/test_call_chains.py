@@ -200,7 +200,7 @@ def test_the_sources_of_a_benchmark_are_kept_so_that_a_later_run_need_not_search
                 Source(1, hit("a.py", "a"), text),
                 Source(2, hit("b.py", "b", (4, 6)), "def b(x): ..."),
             ],
-            Followed(2, "chain"),
+            Followed(2, "chain", (("a", "b"), ("a", "c", "b"))),
         ),
         "chain-002": ([Source(1, hit("a.py", "a"), text)], Followed()),
     }

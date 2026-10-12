@@ -27,8 +27,10 @@ from codesearch.llm import (
     ClaudeModel,
     ModelError,
     OllamaModel,
+    bounded,
     context_window,
     from_settings,
+    once,
 )
 from codesearch.search import Followed, Hit
 
@@ -232,6 +234,58 @@ def test_a_local_answer_that_stops_early_or_is_not_json_is_reported_not_parsed()
     for answer in (cut, garbled, not_an_object):
         assert not answer.answered
         assert "cut off" in answer.text
+
+
+def test_the_prompt_names_the_calls_the_graph_found() -> None:
+    # A small model does not work a chain out from eight pieces of code; told
+    # which function calls which, it explains it and cites the right sources.
+    chain = Followed(2, "chain", (("Client.get", "Client.send", "Pool.request"),))
+    prompt = build_prompt("How does `Client.get` reach `Pool.request`?", SOURCES, chain)
+    assert prompt.startswith(
+        "According to the repository's call graph, `Client.get` calls `Client.send`, "
+        "which calls `Pool.request`. Sources 1 to 2 are consecutive steps"
+    )
+
+    two_ways = Followed(2, "chain", (("a", "b", "d"), ("a", "c", "d")))
+    assert "`a` calls `b`, which calls `d`; and `a` calls `c`, which calls `d`. " in build_prompt(
+        "How does `a` reach `d`?", SOURCES, two_ways
+    )
+
+    # Everything the function calls is named, though only some of it fits among the sources.
+    calls = Followed(2, "calls", (("Client.send", "Client._auth", "Pool.request", "log"),))
+    prompt = build_prompt("What happens when `Client.send` is called?", SOURCES, calls)
+    assert prompt.startswith(
+        "According to the repository's call graph, `Client.send` calls, in this order: "
+        "`Client._auth`, `Pool.request`, `log`. Not all of them need be among the sources. "
+        "Source 1 is the function the question names."
+    )
+
+
+def test_a_local_answer_is_kept_within_bounds_while_it_is_written() -> None:
+    _, server = ask_ollama(said({"answered": False, "answer": "No.", "citations": []}))
+
+    properties = server.body["format"]["properties"]
+    assert properties["answer"] == {"type": "string", "maxLength": 1600}
+    assert properties["citations"]["maxItems"] == 20
+    assert properties["answered"] == {"type": "boolean"}
+    assert bounded({"type": "object"}) == {"type": "object"}  # nothing to put a limit on
+
+
+def test_what_a_local_model_repeats_is_dropped() -> None:
+    start = "It calls `send` on the transport [1]. The transport is chosen by the URL [2]."
+    again = " The transport is chosen by the URL [2]. The transport is chosen by the URL [2]."
+    answer, _ = ask_ollama(said({"answered": True, "answer": start + again, "citations": [1, 2]}))
+    assert answer.text == start
+
+    assert once("Yes. Yes. It does.") == "Yes. Yes. It does."  # too short to be a loop
+    assert once("One thing [1].\n\nAnother thing [2].") == "One thing [1].\n\nAnother thing [2]."
+    # A text that ran into the limit ends in the middle of a sentence: that one goes.
+    long = "A whole sentence about the client. " * 46 + "And one that is cut sho"
+    assert len(long) >= 1600
+    assert once(long[:1600]) == "A whole sentence about the client."
+    different = "".join(f"Sentence number {n} says something of its own. " for n in range(60))
+    assert once(different[:1600]).endswith("says something of its own.")
+    assert len(once(different[:1600])) > 1500
 
 
 def test_a_local_model_that_ran_on_until_stopped_is_asked_once_more() -> None:

@@ -11,6 +11,7 @@ generating, so the caller never parses free text.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -40,6 +41,11 @@ _OLLAMA_MAX_CONTEXT = 32768
 # it is stopped, at a few tokens a second, so it is stopped early; what it
 # wrote is then reported as cut off, not shown as an answer.
 _OLLAMA_ANSWER_TOKENS = 800
+# The same failure is kept short where the server allows it: the answer text
+# may not run past this many characters, which is three times a usual answer.
+_OLLAMA_ANSWER_CHARACTERS = 1600
+_OLLAMA_LISTED = 20
+_SENTENCE = re.compile(r"[^.!?\n]+[.!?\n]*\s*")
 # A small model sometimes starts an answer well and then repeats one sentence
 # until it is stopped. Asked again with some chance in its choice of words it
 # rarely does; the seed is fixed, so the second try is as repeatable as the first.
@@ -182,7 +188,7 @@ class OllamaModel:
             ],
             "stream": False,
             # The reply is constrained to the schema as it is generated.
-            "format": dict(schema),
+            "format": bounded(schema),
             # Models that think aloud first take several times longer on a CPU.
             "think": False,
             "options": {
@@ -218,7 +224,12 @@ class OllamaModel:
             data = json.loads(content)
         except json.JSONDecodeError:
             return Reply(None, "cut", model, *usage)
-        return Reply(data if isinstance(data, dict) else None, "done", model, *usage)
+        if not isinstance(data, dict):
+            return Reply(None, "done", model, *usage)
+        tidy = {
+            key: once(value) if isinstance(value, str) else value for key, value in data.items()
+        }
+        return Reply(tidy, "done", model, *usage)
 
     def _explain(self, error: urllib.error.HTTPError) -> str:
         if error.code == 404:
@@ -227,6 +238,40 @@ class OllamaModel:
 
     def cost(self, input_tokens: int, output_tokens: int) -> float:
         return 0.0
+
+
+def bounded(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """``schema`` with a limit on the length of each text and each list at its top level."""
+    limits = {
+        "string": {"maxLength": _OLLAMA_ANSWER_CHARACTERS},
+        "array": {"maxItems": _OLLAMA_LISTED},
+    }
+    properties = {
+        name: {**limits.get(str(described.get("type")), {}), **described}
+        for name, described in schema.get("properties", {}).items()
+    }
+    return {**schema, "properties": properties} if properties else dict(schema)
+
+
+def once(text: str) -> str:
+    """``text`` up to the first sentence it had already said, and without a last one cut short.
+
+    What a model that fell into repeating itself wrote after that point says
+    nothing new, and a text that ran into the limit ends mid-sentence.
+    """
+    seen: set[str] = set()
+    kept = len(text)
+    for sentence in _SENTENCE.finditer(text):
+        said = sentence.group().strip()
+        if len(said) > 30 and said in seen:
+            kept = sentence.start()
+            break
+        seen.add(said)
+    text = text[:kept]
+    if len(text) >= _OLLAMA_ANSWER_CHARACTERS:
+        ends = [match.end() for match in re.finditer(r"[.!?](\s|$)", text)]
+        text = text[: ends[-1]] if ends else text
+    return text.rstrip()
 
 
 def context_window(system: str, prompt: str) -> int:

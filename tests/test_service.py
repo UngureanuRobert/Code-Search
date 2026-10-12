@@ -249,7 +249,9 @@ def test_an_answer_about_a_chain_of_calls_is_given_the_chain_first(world: World)
         (2, "checkout"),  # in between, and nowhere in the question
         (3, "price"),
     ]
-    assert world.chains == [Followed(3, "chain")]  # and the model is told which those are
+    assert world.chains == [
+        Followed(3, "chain", (("nightly_report", "checkout", "price"),))
+    ]  # and the model is told which those are
     assert "follow calls" in names(stages)
 
 

@@ -109,7 +109,7 @@ def test_a_question_about_one_function_gets_what_it_calls_in_call_order(
 ) -> None:
     hits, followed = searcher.sources("What happens when `cancel` is called?", 6)
 
-    assert followed == Followed(3, "calls")
+    assert followed == Followed(3, "calls", (("cancel", "release", "send_receipt"),))
     assert [(hit.path, hit.symbol) for hit in hits[:3]] == [
         ("shop/orders.py", "cancel"),
         ("shop/stock.py", "release"),  # called twice, shown once, where it is first called
@@ -133,7 +133,7 @@ def test_what_a_function_calls_is_not_offered_when_it_is_unclear_which_function(
 def test_a_chain_between_two_names_wins_over_what_one_of_them_calls(searcher: Searcher) -> None:
     _, followed = searcher.sources("How does a call to `checkout` end up calling `reserve`?", 6)
 
-    assert followed == Followed(3, "chain")
+    assert followed == Followed(3, "chain", (("checkout", "place", "reserve"),))
 
 
 def test_nothing_is_followed_without_two_names_joined_by_calls(searcher: Searcher) -> None:
@@ -174,7 +174,7 @@ def test_the_sources_of_an_answer_start_with_the_chain_and_keep_room_for_the_sea
 ) -> None:
     hits, followed = searcher.sources("How does a call to `checkout` end up calling `reserve`?", 5)
 
-    assert followed == Followed(3, "chain")
+    assert followed == Followed(3, "chain", (("checkout", "place", "reserve"),))
     assert [hit.symbol for hit in hits[:3]] == ["checkout", "place", "reserve"]
     assert len(hits) == 5
     assert len({hit.chunk_id for hit in hits}) == 5  # the chain is not repeated after itself

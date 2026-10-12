@@ -69,6 +69,10 @@ class Followed:
 
     count: int = 0
     layout: Layout = ""
+    calls: tuple[tuple[str, ...], ...] = ()
+    """The names the graph gave. For a chain, each way from one end to the other,
+    in call order. Otherwise one list: the function, then everything it calls,
+    whether or not there was room for it among the sources."""
 
 
 def code_names(query: str) -> list[str]:
@@ -257,24 +261,36 @@ class Searcher:
     def with_calls(self, query: str, hits: Sequence[Hit], limit: int) -> tuple[list[Hit], Followed]:
         """Search results with the calls the query asks about put first, if it asks about any."""
         room = limit - _KEPT_FOR_SEARCH
-        followed = self.chain(query, room)
+        followed, names = self._chain(query, room)
         layout: Layout = "chain"
         if not followed:
-            followed, layout = self.callees(query, room), "calls"
+            (followed, names), layout = self._callees(query, room), "calls"
         if not followed:
             return list(hits)[:limit], Followed()
         placed = {hit.chunk_id for hit in followed}
         rest = [hit for hit in hits if hit.chunk_id not in placed]
-        return (followed + rest)[:limit], Followed(len(followed), layout)
+        return (followed + rest)[:limit], Followed(len(followed), layout, names)
 
     def chain(self, query: str, limit: int) -> list[Hit]:
         """The code along the calls that join two definitions the query names, in call order."""
+        return self._chain(query, limit)[0]
+
+    def callees(self, query: str, limit: int) -> list[Hit]:
+        """The one function a query names and, after it, what it calls, in the order of the calls.
+
+        Only when the query names exactly one definition and it is clear which:
+        a question about two things is not a question about what one of them does.
+        """
+        return self._callees(query, limit)[0]
+
+    def _chain(self, query: str, limit: int) -> tuple[list[Hit], tuple[tuple[str, ...], ...]]:
+        """The chunks of `chain`, and the names along each of the chains they show."""
         if limit < 1:
-            return []
+            return [], ()
         with self._engine.connect() as connection:
             named = self._named(connection, query)
             if len(named) < 2:
-                return []
+                return [], ()
 
             calls: dict[Node, dict[Node, int]] = defaultdict(dict)
             for row in store.load_calls(connection, self._snapshot_id):
@@ -292,36 +308,36 @@ class Searcher:
             chains.sort(key=lambda chain: len(chain[0]))
 
             places: list[tuple[str, int]] = []
+            names = []
             for steps, end in chains[:_MAX_CHAINS]:
                 span = store.find_symbol_span(connection, self._snapshot_id, *end)
                 places += [(node[0], line) for node, line in steps]
                 places += [(end[0], span[0])] if span else []
-            return self._chunks_at(connection, places, limit)
+                names.append((*(node[1] for node, _ in steps), end[1]))
+            found = self._chunks_at(connection, places, limit)
+            return found, tuple(names) if found else ()
 
-    def callees(self, query: str, limit: int) -> list[Hit]:
-        """The one function a query names and, after it, what it calls, in the order of the calls.
-
-        Only when the query names exactly one definition and it is clear which:
-        a question about two things is not a question about what one of them does.
-        """
+    def _callees(self, query: str, limit: int) -> tuple[list[Hit], tuple[tuple[str, ...], ...]]:
+        """The chunks of `callees`, and the names of the function and of all it calls."""
         if limit < 2:
-            return []
+            return [], ()
         with self._engine.connect() as connection:
             named = list(self._named(connection, query).values())
             if len(named) != 1 or len(named[0]) != 1:
-                return []
+                return [], ()
             start = named[0][0]
             called = store.calls_of(connection, self._snapshot_id, *start)
             span = store.find_symbol_span(connection, self._snapshot_id, *start)
             if not called or span is None:
-                return []
+                return [], ()
             places = [(start[0], span[0])]
             for row in called:
                 target = store.find_symbol_span(
                     connection, self._snapshot_id, row["target_path"], row["target_qualname"]
                 )
                 places += [(row["target_path"], target[0])] if target else []
-            return self._chunks_at(connection, places, limit)
+            names = (start[1], *(str(row["target_qualname"]) for row in called))
+            return self._chunks_at(connection, places, limit), (names,)
 
     def _named(self, connection: Connection, query: str) -> dict[str, list[Node]]:
         """Per name in the query that is exactly the name of a definition: which definitions."""

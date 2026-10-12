@@ -546,7 +546,7 @@ def save_gathered(
     """
     questions = {
         key: {
-            "followed": [followed.count, followed.layout],
+            "followed": [followed.count, followed.layout, followed.calls],
             "sources": [
                 {
                     "number": source.number,
@@ -571,7 +571,11 @@ def load_gathered(path: Path, key: str) -> Gathered:
     return {
         key: (
             [Source(item["number"], Hit(**item["hit"]), item["text"]) for item in entry["sources"]],
-            Followed(*entry["followed"]),
+            Followed(
+                entry["followed"][0],
+                entry["followed"][1],
+                tuple(tuple(names) for names in entry["followed"][2]),
+            ),
         )
         for key, entry in data["questions"].items()
     }
