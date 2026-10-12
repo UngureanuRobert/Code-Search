@@ -254,21 +254,29 @@ the results were read: at least 90% of answers cite a correct source.
   run costs about $2.50.
 
 **With a free model.** The same questions and the same eight sources, with
-the answer written by `qwen2.5-coder:3b` (3 billion parameters, 1.9 GB) on the
-laptop itself, through [Ollama](https://ollama.com). On the second set
-([report](benchmarks/results/answers-httpx-holdout-qwen2.5-coder-3b.md)):
+the answer written on the laptop itself by a model served by
+[Ollama](https://ollama.com). Two were measured on the second set: a 3B model
+([report](benchmarks/results/answers-httpx-holdout-qwen2.5-coder-3b.md)) and
+a 4B one ([report](benchmarks/results/answers-httpx-holdout-qwen3.5-4b.md)).
 
-| | Claude Opus | qwen2.5-coder:3b |
-|---|---:|---:|
-| Answered, citing a correct source | 94.1% (32/34) | 85.3% (29/34) |
-| When a correct source was retrieved | 100% (32/32) | 90.6% (29/32) |
-| Citations that match no source | 0 | 0 |
-| An answer takes | about 6 s | about 45 s on a laptop CPU |
-| Cost of the run | $0.73 | nothing |
+| | Claude Opus | qwen3.5:4b | qwen2.5-coder:3b |
+|---|---:|---:|---:|
+| Answered, citing a correct source | 94.1% (32/34) | 91.2% (31/34) | 85.3% (29/34) |
+| When a correct source was retrieved | 100% (32/32) | 96.9% (31/32) | 90.6% (29/32) |
+| Citations that match no source | 0 | 0 | 0 |
+| An answer takes | about 6 s | about 65 s on a laptop CPU | about 45 s |
+| Size of the model | | 3.3 GB | 1.9 GB |
+| Cost of the run | $0.73 | nothing | nothing |
 
-- Three more questions lost than Claude. In all three a source held the
-  answer and the model declared that it had none; in one of them it wrote the
-  answer all the same. It invented no citation.
+- The 4B model comes within one question of Claude on what can be checked
+  automatically. It is not the default, because in 16 GB of memory it does not
+  fit next to the two search models: it was measured alone, from sources kept
+  by an earlier run. Where there is more memory, or a GPU, set
+  `CODESEARCH_OLLAMA_MODEL=qwen3.5:4b`.
+- The 3B model, which does fit, loses three more questions than Claude. In
+  all three a source held the answer and the model declared that it had none;
+  in one of them it wrote the answer all the same. Neither model invented a
+  citation.
 - A citation that checks out says where to look, not that every sentence is
   right, and this is where a 3B model differs most from Claude. One answer
   read in full (how `Response.close` ends up in `SyncByteStream.close`) had
