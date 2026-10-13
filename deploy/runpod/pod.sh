@@ -7,7 +7,7 @@
 #   deploy/runpod/pod.sh status    say what is running
 #   deploy/runpod/pod.sh serve     run the web page and the API
 #   deploy/runpod/pod.sh answers MODEL   answer with a free model served by Ollama
-#                                        ("answers claude" goes back to the paid API)
+#                                        ("answers claude": the paid API instead)
 #
 # docs/runpod.md is the guide that goes with this script.
 #
@@ -120,13 +120,26 @@ choose_device() {
 
 # The lines that make the application answer with the local model, once one was chosen.
 answer_settings() {
-  if [ -f "$DATA/answer-model" ]; then
+  local chosen
+  chosen="$(cat "$DATA/answer-model" 2>/dev/null || true)"
+  if [ "$chosen" = "claude" ]; then
+    echo "export CODESEARCH_ANSWER_PROVIDER=anthropic"
+    echo "unset CODESEARCH_OLLAMA_MODEL"
+  elif [ -n "$chosen" ]; then
     echo "export CODESEARCH_ANSWER_PROVIDER=ollama"
-    echo "export CODESEARCH_OLLAMA_MODEL=\"$(cat "$DATA/answer-model")\""
+    echo "export CODESEARCH_OLLAMA_MODEL=\"$chosen\""
   else
-    # No local model: clear what an earlier choice left in a terminal that sources this again.
+    # Nothing chosen: the application's own default. Clear what an earlier
+    # choice left in a terminal that sources this again.
     echo "unset CODESEARCH_ANSWER_PROVIDER CODESEARCH_OLLAMA_MODEL"
   fi
+}
+
+# The local model chosen with "answers"; nothing if none was, or if the paid API was.
+local_model() {
+  local chosen
+  chosen="$(cat "$DATA/answer-model" 2>/dev/null || true)"
+  [ "$chosen" = "claude" ] || printf '%s' "$chosen"
 }
 
 write_environment() {
@@ -280,7 +293,7 @@ start_services() {
   start_postgres
   start_qdrant
   start_redis
-  if [ -f "$DATA/answer-model" ]; then start_ollama; fi
+  if [ -n "$(local_model)" ]; then start_ollama; fi
   (cd "$APP" && alembic upgrade head)
   status
 }
@@ -308,9 +321,9 @@ status() {
   for name in postgres qdrant redis; do
     if "check_$name" >/dev/null 2>&1; then echo "$name: running"; else echo "$name: stopped"; fi
   done
-  if [ -f "$DATA/answer-model" ]; then
+  if [ -n "$(local_model)" ]; then
     if ollama_ready; then name="running"; else name="stopped"; fi
-    echo "answer model $(cat "$DATA/answer-model") (Ollama): $name"
+    echo "answer model $(local_model) (Ollama): $name"
   fi
   if curl --silent --fail --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
     echo "web page and API: running on port $PORT"
@@ -334,7 +347,7 @@ case "$command" in
     install_qdrant
     install_uv
     # A local answer model chosen earlier: its program is gone with the rest.
-    if [ -f "$DATA/answer-model" ]; then install_ollama; fi
+    if [ -n "$(local_model)" ]; then install_ollama; fi
     choose_device
     write_environment
     # shellcheck disable=SC1091
@@ -349,10 +362,10 @@ case "$command" in
     model="${2:-}"
     [ -n "$model" ] || die "which model? for example: $0 answers qwen3.5:9b"
     if [ "$model" = "claude" ]; then
-      rm -f "$DATA/answer-model"
+      echo claude >"$DATA/answer-model"
       choose_device
       write_environment
-      say "Answers will be written by Claude, which needs a key. Now:  source $DATA/env.sh"
+      say "Answers will come from the paid API, which needs a key. Now:  source $DATA/env.sh"
       exit 0
     fi
     # shellcheck disable=SC1091

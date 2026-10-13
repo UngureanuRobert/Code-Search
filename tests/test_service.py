@@ -269,6 +269,21 @@ def test_without_an_api_key_asking_is_refused_before_any_search(world: World) ->
         keyless.ask(world.name, "where is the fee charged?")
 
 
+def test_a_local_model_that_is_not_there_is_reported_before_any_search(world: World) -> None:
+    # Port 9 is the "discard" port: nothing answers there.
+    settings = world.settings.model_copy(
+        update={"answer_provider": "ollama", "ollama_url": "http://127.0.0.1:9"}
+    )
+    embedder = CountingEmbedder(world.settings.embedding_model)
+    free = Service(settings, load_embedder=lambda name: embedder)
+
+    assert free.can_answer  # nothing has to be set for a free model to be the one that answers
+    assert (free.answer_model, free.answer_local) == ("qwen2.5-coder:3b", True)
+    with pytest.raises(NotConfiguredError, match="Ollama, which is not running"):
+        free.ask(world.name, "where is the fee charged?")
+    assert embedder.embedded == []  # the question was not even searched for
+
+
 def test_impact_follows_callers_of_callers(world: World) -> None:
     found, stages = world.service.impact(world.name, "price", depth=3)
 

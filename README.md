@@ -43,21 +43,25 @@ GPU:
 Without a GPU, searching by name is immediate and searching by meaning with
 the reranker takes several seconds.
 
-The Ask tab needs a language model to write the answer and is switched off
-until it has one. Copy `.env.example` to `.env` and choose:
+The Ask tab needs a language model to write the answer. By default that is a
+free one on your own machine, served by [Ollama](https://ollama.com), so no
+key and no account are needed:
 
-- **a free model on your own machine**, served by [Ollama](https://ollama.com):
-  `ollama pull qwen2.5-coder:3b`, then set `CODESEARCH_ANSWER_PROVIDER=ollama`.
-  Nothing leaves the machine. Tried with the application started from the
-  command line next to Ollama, and on a rented GPU
-  ([docs/runpod.md](docs/runpod.md), step 10); not tried from inside the
-  Docker containers, which would need `CODESEARCH_OLLAMA_URL` to point at the
-  machine Ollama runs on;
-- **Claude, through the paid API**: set `ANTHROPIC_API_KEY`.
+```console
+$ ollama pull qwen2.5-coder:3b
+```
 
-The page says next to the button which of the two it is and what an answer
-costs: nothing, or about two cents. [Answers](#answers) has what each was
-measured to do.
+Nothing leaves the machine. If Ollama is not running or does not have the
+model, asking says so at once, with the command that is missing. This was
+tried with the application started from the command line next to Ollama, and
+on a rented GPU ([docs/runpod.md](docs/runpod.md), step 10). It was not tried
+from inside the Docker containers, which would need `CODESEARCH_OLLAMA_URL` to
+point at the machine Ollama runs on.
+
+A paid API can write the answers instead (`CODESEARCH_ANSWER_PROVIDER=anthropic`
+and a key in `.env`). The page says next to the button which of the two it is
+and what an answer costs. [Answers](#answers) has what each was measured to
+do.
 
 ### The page
 
@@ -66,7 +70,8 @@ measured to do.
 **Ask**: the model answers from the eight best search results, and each `[n]`
 links to the source it cites. The bar shows where the 45 seconds of this first
 question went: 26 s loading the models, 13 s reranking, 6 s for the model's
-answer. It cost two cents.
+answer. The picture was taken with the paid model; with the free one that
+last part takes about a minute on a laptop without a GPU.
 
 | | |
 |---|---|

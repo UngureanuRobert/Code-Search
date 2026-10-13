@@ -363,20 +363,58 @@ def test_a_local_model_that_died_is_an_error_and_not_an_answer_cut_short() -> No
         OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=refused).ask("s", "p", {})
 
 
+def test_a_local_model_says_at_once_when_it_cannot_be_asked() -> None:
+    def served(*names: str) -> OllamaModel:
+        listed = {"models": [{"name": name} for name in names]}
+        return OllamaModel("http://127.0.0.1:11434/", "qwen2.5-coder:3b", get=lambda url: listed)
+
+    def not_running(url: str) -> Mapping[str, Any]:
+        raise urllib.error.URLError("connection refused")
+
+    assert served("qwen2.5-coder:3b", "other:1b").unavailable() is None
+    missing = served("other:1b").unavailable()
+    assert missing == (
+        "Ollama does not have the model qwen2.5-coder:3b; run `ollama pull qwen2.5-coder:3b`"
+    )
+    # A name without a tag means the one Ollama calls "latest".
+    untagged = OllamaModel(
+        "http://x", "mine", get=lambda url: {"models": [{"name": "mine:latest"}]}
+    )
+    assert untagged.unavailable() is None
+
+    down = OllamaModel("http://127.0.0.1:11434", "qwen2.5-coder:3b", get=not_running).unavailable()
+    assert down is not None
+    for needed in ("not running at http://127.0.0.1:11434", "ollama.com", "`ollama serve`"):
+        assert needed in down
+    assert "`ollama pull qwen2.5-coder:3b`" in down
+
+    # The paid model can only be tried by paying for a call.
+    assert (
+        ClaudeModel(cast(anthropic.Anthropic, FakeClient(None)), "claude-opus-5-5").unavailable()
+        is None
+    )
+
+
 def test_the_settings_choose_the_model() -> None:
     # Built directly, so that neither the environment nor a local .env takes part.
-    claude = from_settings(Settings.model_construct(anthropic_api_key=SecretStr("k")))
-    nothing = from_settings(Settings.model_construct(anthropic_api_key=None))
-    local = from_settings(
-        Settings.model_construct(answer_provider="ollama", ollama_model="qwen2.5-coder:3b")
+    claude = from_settings(
+        Settings.model_construct(answer_provider="anthropic", anthropic_api_key=SecretStr("k"))
     )
+    nothing = from_settings(
+        Settings.model_construct(answer_provider="anthropic", anthropic_api_key=None)
+    )
+    local = from_settings(Settings.model_construct(ollama_model="qwen3.5:4b"))
+    # With nothing set at all, a free model on the machine itself answers.
+    default = from_settings(Settings.model_construct())
+    assert isinstance(default, OllamaModel)
+    assert (default.name, default.local) == ("qwen2.5-coder:3b", True)
 
     assert isinstance(claude, ClaudeModel)
     assert (claude.name, claude.local) == ("claude-opus-5-5", False)
     assert claude.cost(4_545, 191) == pytest.approx(CLAUDE_TYPICAL_COST, abs=0.001)
-    assert nothing is None  # Claude without a key: asking is switched off
+    assert nothing is None  # the paid model without a key: asking is switched off
     assert isinstance(local, OllamaModel)
-    assert (local.name, local.local, local.cost(10**6, 10**6)) == ("qwen2.5-coder:3b", True, 0.0)
+    assert (local.name, local.local, local.cost(10**6, 10**6)) == ("qwen3.5:4b", True, 0.0)
 
 
 def test_sources_are_numbered_from_one() -> None:

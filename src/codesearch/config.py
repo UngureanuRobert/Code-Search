@@ -52,7 +52,7 @@ class Settings(BaseSettings):
 
     # Who writes the answers: Claude through Anthropic's paid API, or a model
     # served by Ollama, which is free and runs wherever Ollama does.
-    answer_provider: Literal["anthropic", "ollama"] = "anthropic"
+    answer_provider: Literal["anthropic", "ollama"] = "ollama"
     answer_model: str = "claude-opus-5-5"
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5-coder:3b"

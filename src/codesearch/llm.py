@@ -30,6 +30,8 @@ CLAUDE_OUTPUT_PRICE = 20.0
 # What one answer cost on average over the 109 benchmark questions ($2.42 in all).
 CLAUDE_TYPICAL_COST = 0.022
 
+# Asking the server which models it has is a matter of milliseconds when it is there.
+_OLLAMA_CHECK_SECONDS = 3
 # A local model on a CPU reads a few dozen tokens a second: an answer takes minutes.
 _OLLAMA_TIMEOUT_SECONDS = 1800
 # Ollama cuts a prompt that does not fit its context window, silently and from
@@ -86,6 +88,14 @@ class ChatModel(Protocol):
         """What a call of that size costs, in dollars."""
         ...
 
+    def unavailable(self) -> str | None:
+        """Why it cannot be asked right now, in words fit to show; None if it can.
+
+        Asked before a search is made for it: finding the sources takes a
+        while, and there is no point if nothing can read them.
+        """
+        ...
+
 
 class ClaudeModel:
     """Claude, through Anthropic's API."""
@@ -122,6 +132,9 @@ class ClaudeModel:
     def cost(self, input_tokens: int, output_tokens: int) -> float:
         return (input_tokens * CLAUDE_INPUT_PRICE + output_tokens * CLAUDE_OUTPUT_PRICE) / 1e6
 
+    def unavailable(self) -> str | None:
+        return None  # only a call can tell, and a call costs money
+
 
 def explain_claude_failure(error: anthropic.AnthropicError) -> str:
     """A message for the person asking; never the raw error, which can carry request details."""
@@ -138,6 +151,16 @@ def explain_claude_failure(error: anthropic.AnthropicError) -> str:
 
 # Sends a JSON body to a URL and returns the JSON reply.
 Post = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
+
+
+# Reads the JSON a URL answers with.
+Get = Callable[[str], Mapping[str, Any]]
+
+
+def get_json(url: str) -> Mapping[str, Any]:
+    with urllib.request.urlopen(url, timeout=_OLLAMA_CHECK_SECONDS) as response:
+        reply: Mapping[str, Any] = json.load(response)
+    return reply
 
 
 def post_json(url: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -157,10 +180,26 @@ class OllamaModel:
 
     local = True
 
-    def __init__(self, url: str, model: str, post: Post = post_json) -> None:
+    def __init__(self, url: str, model: str, post: Post = post_json, get: Get = get_json) -> None:
         self.name = model
-        self._url = url.rstrip("/") + "/api/chat"
+        self._server = url.rstrip("/")
+        self._url = self._server + "/api/chat"
         self._post = post
+        self._get = get
+
+    def unavailable(self) -> str | None:
+        try:
+            listed = self._get(self._server + "/api/tags")
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError):
+            return (
+                f"answers are written by a free model served by Ollama, which is not running at "
+                f"{self._server}. Install it from https://ollama.com, start it with "
+                f"`ollama serve`, and get the model with `ollama pull {self.name}`"
+            )
+        names = {str(model.get("name")) for model in listed.get("models", ())}
+        if not names & {self.name, f"{self.name}:latest"}:
+            return f"Ollama does not have the model {self.name}; run `ollama pull {self.name}`"
+        return None
 
     def ask(self, system: str, prompt: str, schema: Mapping[str, Any]) -> Reply:
         # The same question should get the same answer.
@@ -297,7 +336,7 @@ def context_window(system: str, prompt: str) -> int:
 
 
 def from_settings(settings: Settings) -> ChatModel | None:
-    """The model the settings choose; None if it is Claude and there is no key."""
+    """The model the settings choose; None if it is the paid one and there is no key."""
     if settings.answer_provider == "ollama":
         return OllamaModel(settings.ollama_url, settings.ollama_model)
     key = settings.anthropic_api_key

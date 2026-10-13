@@ -96,8 +96,9 @@ export function AskPanel({ repo, info }: { repo: string; info: Info }) {
     <>
       {!info.can_answer ? (
         <p className="notice">
-          Asking is switched off: the server has no <code>ANTHROPIC_API_KEY</code> and is not set
-          to use a local model. Search, impact and history work without either.
+          Asking is switched off: the server is set to use the paid API and has no{" "}
+          <code>ANTHROPIC_API_KEY</code>. Without that setting a free local model answers.
+          Search, impact and history work either way.
         </p>
       ) : info.answer_local ? (
         <p className="notice">

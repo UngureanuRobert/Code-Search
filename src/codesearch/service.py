@@ -48,7 +48,13 @@ class UnknownSymbolError(LookupError):
 
 
 class NotConfiguredError(RuntimeError):
-    """The feature needs a setting that is not there (the API key for answers)."""
+    """The feature needs something that is not there: the model that writes answers."""
+
+
+_NO_KEY = (
+    "answers are set to come from the paid API (CODESEARCH_ANSWER_PROVIDER=anthropic), which "
+    "needs ANTHROPIC_API_KEY; without that setting a free local model is used"
+)
 
 
 class AnswerError(RuntimeError):
@@ -155,7 +161,7 @@ class Service:
 
     @property
     def can_answer(self) -> bool:
-        """Whether questions can be answered: Claude needs an API key, a local model does not."""
+        """Whether a model is set up to answer: the paid one needs a key, a local one does not."""
         return self._answerer is not None
 
     @property
@@ -187,9 +193,11 @@ class Service:
         one function that calls others, that code comes first among the sources.
         """
         if self._answerer is None:
-            raise NotConfiguredError(
-                "answers need ANTHROPIC_API_KEY to be set, or CODESEARCH_ANSWER_PROVIDER=ollama"
-            )
+            raise NotConfiguredError(_NO_KEY)
+        # Before the search, which takes a while and would be for nothing.
+        problem = self._model.unavailable() if self._model is not None else None
+        if problem is not None:
+            raise NotConfiguredError(problem)
         stages = Stages()
         with self._lock:
             hits, followed = self._searcher(repo, "rerank", stages).sources(

@@ -295,15 +295,22 @@ def ask(
     from codesearch import store
     from codesearch.answering import number_sources
 
+    # Before the search, which takes a while and would be for nothing without a model.
+    model = _answer_model()
     hits, followed = _open_searcher(name, with_reranker=True).sources(question, sources)
     with store.get_engine().connect() as connection:
         rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
     numbered = number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
 
-    typer.echo(_answer(question, numbered, followed))
+    typer.echo(_answer(question, numbered, followed, model))
 
 
-def _answer(question: str, numbered: Sequence[Source], followed: Followed | None = None) -> str:
+def _answer(
+    question: str,
+    numbered: Sequence[Source],
+    followed: Followed | None = None,
+    model: ChatModel | None = None,
+) -> str:
     """Ask the model and format its answer with the sources it cites.
 
     ``followed`` says which of the first sources came from following calls.
@@ -312,7 +319,7 @@ def _answer(question: str, numbered: Sequence[Source], followed: Followed | None
     from codesearch.answering import answer_question
     from codesearch.search import Followed
 
-    model = _answer_model()
+    model = model or _answer_model()
     try:
         answer = answer_question(question, numbered, model=model, followed=followed or Followed())
     except llm.ModelError as error:
@@ -1094,7 +1101,13 @@ def _answer_model() -> ChatModel:
 
     model = llm.from_settings(get_settings())
     if model is None:
-        _fail("answers need ANTHROPIC_API_KEY to be set, or CODESEARCH_ANSWER_PROVIDER=ollama")
+        _fail(
+            "answers are set to come from the paid API (CODESEARCH_ANSWER_PROVIDER=anthropic), "
+            "which needs ANTHROPIC_API_KEY; without that setting a free local model is used"
+        )
+    problem = model.unavailable()
+    if problem is not None:
+        _fail(problem)
     return model
 
 
