@@ -452,6 +452,13 @@ questions from those sources
   And a name in the text and a citation are what can be checked without
   reading: whether the sentences around them are right was read for a few
   answers, not measured.
+- The 4B model (`qwen3.5:4b`) was asked the first 53 of these questions, all
+  of them chains between two functions, before the run was stopped: it
+  answered all 53 and cited every function in each, where the 3B model cites
+  them all in 49 of the same 53
+  ([report](benchmarks/results/httpx-chains-answers-qwen3.5-4b.md)). It was
+  stopped because with a long question in memory the model takes 5 GB, and on
+  a 16 GB laptop that left other programs without memory.
 - Claude was not asked these questions: 90 paid answers, about $2.
 
 ### Incremental indexing
