@@ -10,24 +10,30 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
+import queue
 import re
-from collections.abc import Callable, Mapping
+import threading
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
+import anyio
 from fastapi import FastAPI, HTTPException, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.types import Scope
 
-from codesearch import __version__, llm
+from codesearch import __version__
+from codesearch.answering import Claim
 from codesearch.config import get_settings
 from codesearch.health import Check, run_checks, service_checks
 from codesearch.search import wants_code_only
 from codesearch.service import (
     AnswerError,
     AnswerResult,
+    AskListener,
     ChangeResult,
     CodeResult,
     ImpactResult,
@@ -35,10 +41,13 @@ from codesearch.service import (
     NotConfiguredError,
     Repository,
     Service,
+    SourceView,
     UnknownRepositoryError,
     UnknownSymbolError,
 )
 from codesearch.timing import Stages
+
+logger = logging.getLogger(__name__)
 
 # Queues the indexing of (repository name, pushed commit, branch) and returns the job's id.
 Enqueue = Callable[[str, str, str], str]
@@ -52,6 +61,19 @@ RepoName = Annotated[str, StringConstraints(pattern=f"^{_REPO_NAME.pattern}$", m
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Limit = Annotated[int, Field(ge=1, le=50)]
 
+# The errors whose messages are written for the person asking and carry no
+# internals, so they can be passed on as they are, with the status each one means.
+_PLAIN_ERRORS: Mapping[type[Exception], int] = {
+    UnknownRepositoryError: status.HTTP_404_NOT_FOUND,
+    UnknownSymbolError: status.HTTP_404_NOT_FOUND,
+    NotConfiguredError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    AnswerError: status.HTTP_502_BAD_GATEWAY,
+}
+# A streamed answer says something at least this often, in seconds, even while the
+# model is silent (loading, or reading a long prompt). Proxies close a connection
+# that stays quiet for a minute.
+_KEEP_ALIVE_SECONDS = 15.0
+
 
 class Backend(Protocol):
     """What the API needs from the application; `Service` is the real one."""
@@ -63,11 +85,19 @@ class Backend(Protocol):
     def answer_local(self) -> bool: ...
     @property
     def answer_model(self) -> str: ...
+    @property
+    def typical_answer_cost(self) -> float: ...
     def repositories(self) -> list[Repository]: ...
     def search(
         self, repo: str, query: str, mode: Mode = ..., limit: int = ...
     ) -> tuple[list[CodeResult], Stages]: ...
-    def ask(self, repo: str, question: str, sources: int = ...) -> tuple[AnswerResult, Stages]: ...
+    def ask(
+        self,
+        repo: str,
+        question: str,
+        sources: int = ...,
+        listener: AskListener | None = ...,
+    ) -> tuple[AnswerResult, Stages]: ...
     def impact(self, repo: str, symbol: str, depth: int = ...) -> tuple[ImpactResult, Stages]: ...
     def changes(
         self, repo: str, query: str, mode: Mode = ..., limit: int = ...
@@ -226,6 +256,92 @@ def _code_hit(result: CodeResult) -> dict[str, object]:
     }
 
 
+def _source(view: SourceView) -> dict[str, object]:
+    return {
+        **_code_hit(view.result),
+        "number": view.number,
+        "cited": view.cited,
+        "followed": view.followed,
+    }
+
+
+def _ask_reply(answer: AnswerResult, stages: Stages) -> AskResponse:
+    return AskResponse.model_validate(
+        {
+            "answer": answer.text,
+            "answered": answer.answered,
+            "sources": [_source(view) for view in answer.sources],
+            "rejected": list(answer.rejected),
+            "model": answer.model,
+            "input_tokens": answer.input_tokens,
+            "output_tokens": answer.output_tokens,
+            "cost_usd": round(answer.cost, 4),
+            **_timed(stages),
+        }
+    )
+
+
+def _plain_status(error: Exception) -> int | None:
+    """The status a plain error stands for; None for anything unexpected."""
+    for kind, code in _PLAIN_ERRORS.items():
+        if isinstance(error, kind):
+            return code
+    return None
+
+
+class _ReaderGoneError(Exception):
+    """Nobody is reading the answer any more: stop making it."""
+
+
+class _Relay:
+    """Carries what an answer in the making reports, from the thread making it to the reply.
+
+    Once the reader has gone, the next report raises `_ReaderGoneError` in that thread,
+    which stops the search or the model where it is instead of finishing an
+    answer nobody will see.
+    """
+
+    def __init__(self) -> None:
+        self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self.gone = threading.Event()
+
+    def put(self, kind: str, data: Any) -> None:
+        if self.gone.is_set():
+            raise _ReaderGoneError
+        self.events.put((kind, data))
+
+    def stage(self, name: str, milliseconds: float) -> None:
+        self.put("stage", {"stage": name, "ms": round(milliseconds, 2)})
+
+    def sources(self, sources: Sequence[SourceView]) -> None:
+        self.put("sources", {"sources": [_source(view) for view in sources]})
+
+    def claim(self, claim: Claim) -> None:
+        self.put("claim", {"text": claim.text, "source": claim.source})
+
+    def restart(self) -> None:
+        self.put("restart", {})
+
+    def next(self) -> tuple[str, Any] | None:
+        """The next report, or None if there was none for a while."""
+        try:
+            return self.events.get(timeout=_KEEP_ALIVE_SECONDS)
+        except queue.Empty:
+            return None
+
+
+def _event(kind: str, data: Any) -> str:
+    """One server-sent event."""
+    return f"event: {kind}\ndata: {json.dumps(data)}\n\n"
+
+
+def _error_event(error: Exception) -> tuple[int, dict[str, str]]:
+    code = _plain_status(error)
+    if code is None:
+        return status.HTTP_500_INTERNAL_SERVER_ERROR, {"detail": "Internal Server Error"}
+    return code, {"detail": str(error)}
+
+
 def _enqueue_with_celery(repo_name: str, commit: str, branch: str) -> str:
     # Imported on first use: the web process should not connect to the queue
     # at import time, and most requests never need it.
@@ -263,12 +379,8 @@ def create_app(
 
         return handle
 
-    # The messages of these errors are written for the person asking and
-    # carry no internals, so they can be passed on as they are.
-    app.add_exception_handler(UnknownRepositoryError, failure(status.HTTP_404_NOT_FOUND))
-    app.add_exception_handler(UnknownSymbolError, failure(status.HTTP_404_NOT_FOUND))
-    app.add_exception_handler(NotConfiguredError, failure(status.HTTP_503_SERVICE_UNAVAILABLE))
-    app.add_exception_handler(AnswerError, failure(status.HTTP_502_BAD_GATEWAY))
+    for kind, code in _PLAIN_ERRORS.items():
+        app.add_exception_handler(kind, failure(code))
 
     @app.get("/health")
     def health(response: Response) -> HealthReport:
@@ -303,7 +415,7 @@ def create_app(
             can_answer=current.can_answer,
             answer_model=current.answer_model,
             answer_local=current.answer_local,
-            typical_answer_cost_usd=0.0 if current.answer_local else llm.CLAUDE_TYPICAL_COST,
+            typical_answer_cost_usd=0.0 if current.answer_local else current.typical_answer_cost,
         )
 
     @app.post("/api/search")
@@ -321,28 +433,67 @@ def create_app(
 
     @app.post("/api/ask")
     def ask(request: AskRequest) -> AskResponse:
-        """Answer a question from the code, citing file and lines. Calls the paid model API."""
+        """Answer a question from the code, citing file and lines."""
         answer, stages = service().ask(request.repo, request.question)
-        return AskResponse.model_validate(
-            {
-                "answer": answer.text,
-                "answered": answer.answered,
-                "sources": [
-                    {
-                        **_code_hit(source.result),
-                        "number": source.number,
-                        "cited": source.cited,
-                        "followed": source.followed,
-                    }
-                    for source in answer.sources
-                ],
-                "rejected": list(answer.rejected),
-                "model": answer.model,
-                "input_tokens": answer.input_tokens,
-                "output_tokens": answer.output_tokens,
-                "cost_usd": round(answer.cost, 4),
-                **_timed(stages),
-            }
+        return _ask_reply(answer, stages)
+
+    @app.post(
+        "/api/ask/stream",
+        response_class=StreamingResponse,
+        responses={200: {"content": {"text/event-stream": {}}}},
+    )
+    async def ask_stream(request: AskRequest) -> Response:
+        """The same answer as `/api/ask`, told as it comes together, as server-sent events.
+
+        ``stage`` when a stage finishes, ``sources`` once they are found,
+        ``claim`` as the model writes each one (not checked yet), ``restart``
+        when the model starts its answer again, and last ``done`` with what
+        `/api/ask` returns, or ``error``. A question that cannot be asked at all
+        is refused with the same status `/api/ask` would give, before any event.
+        """
+        relay = _Relay()
+        current = service()
+
+        def work() -> None:
+            try:
+                answer, stages = current.ask(request.repo, request.question, listener=relay)
+                relay.events.put(("done", _ask_reply(answer, stages).model_dump(mode="json")))
+            except _ReaderGoneError:
+                pass
+            except Exception as error:
+                if _plain_status(error) is None:
+                    logger.exception("answering %r failed", request.question)
+                relay.events.put(("error", error))
+
+        threading.Thread(target=work, name="answer", daemon=True).start()
+        first = await anyio.to_thread.run_sync(relay.events.get)
+        if first[0] == "error":
+            code, body = _error_event(first[1])
+            return JSONResponse(body, status_code=code)
+
+        async def frames() -> AsyncIterator[str]:
+            event: tuple[str, Any] | None = first
+            try:
+                while True:
+                    if event is None:
+                        yield ": still working\n\n"  # a comment: keeps the connection open
+                    elif event[0] == "error":
+                        code, body = _error_event(event[1])
+                        yield _event("error", {**body, "status": code})
+                        return
+                    else:
+                        yield _event(*event)
+                        if event[0] == "done":
+                            return
+                    event = await anyio.to_thread.run_sync(relay.next)
+            finally:
+                relay.gone.set()
+
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            # Not kept, and not held back by a proxy until it is complete.
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     @app.post("/api/impact")

@@ -6,11 +6,12 @@ import socket
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import make_url
 
-from codesearch.config import get_settings
+from codesearch.config import Settings, get_settings
 
 
 class RepoBuilder:
@@ -69,6 +70,11 @@ class CountingEmbedder:
 
     def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
+
+
+def settings_alone(**values: Any) -> Settings:
+    """Settings from the environment and ``values`` only: no .env file is read."""
+    return Settings(_env_file=None, **values)  # type: ignore[call-arg]
 
 
 def require_services() -> None:

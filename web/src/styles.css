@@ -413,6 +413,11 @@ button.link {
   font-size: 1rem;
 }
 
+/* An answer that is still being written: drawn as not finished. */
+.card.writing {
+  border-style: dashed;
+}
+
 .citation {
   font-family: var(--mono);
   font-size: 0.85rem;

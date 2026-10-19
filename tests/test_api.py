@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+import json
+import threading
 import time
+from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 
 from codesearch import api
+from codesearch.answering import Claim
 from codesearch.api import create_app
-from codesearch.config import Settings
+from codesearch.config import PROJECT_DIR, Settings
 from codesearch.service import (
     AnswerError,
     AnswerResult,
+    AskListener,
     ChangeResult,
     CodeResult,
     DependentView,
@@ -26,6 +32,7 @@ from codesearch.service import (
     UnknownSymbolError,
 )
 from codesearch.timing import Stages
+from conftest import settings_alone
 
 
 def ok() -> None:
@@ -68,15 +75,15 @@ def test_health_does_not_leak_error_details() -> None:
 
 @pytest.fixture
 def clean_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run from an empty directory, so no .env file or variable supplies a value."""
+    """Run from an empty directory, with no variable that supplies a value."""
     monkeypatch.chdir(tmp_path)
-    for name in ("DATABASE_URL", "QDRANT_URL", "REDIS_URL"):
+    for name in ("DATABASE_URL", "QDRANT_URL", "REDIS_URL", "REPOS_DIR", "WEB_DIR"):
         monkeypatch.delenv(f"CODESEARCH_{name}", raising=False)
 
 
 @pytest.mark.usefixtures("clean_environment")
 def test_settings_default_to_the_compose_services() -> None:
-    settings = Settings()
+    settings = settings_alone()  # and with no .env file either
 
     assert settings.database_url.endswith("@127.0.0.1:5432/codesearch")
     assert settings.qdrant_url == "http://127.0.0.1:6333"
@@ -87,7 +94,21 @@ def test_settings_default_to_the_compose_services() -> None:
 def test_settings_can_be_overridden_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CODESEARCH_QDRANT_URL", "http://qdrant.example:6333")
 
-    assert Settings().qdrant_url == "http://qdrant.example:6333"
+    assert settings_alone().qdrant_url == "http://qdrant.example:6333"
+
+
+@pytest.mark.usefixtures("clean_environment")
+def test_the_project_is_found_from_any_directory(tmp_path: Path) -> None:
+    # Started from somewhere else, the server once served no page and read no .env.
+    settings = settings_alone()
+
+    assert (PROJECT_DIR / "pyproject.toml").is_file()
+    assert settings.web_dir == PROJECT_DIR / "web" / "dist"
+    assert settings.repos_dir == PROJECT_DIR / "repos"
+    assert Settings.model_config["env_file"] == (PROJECT_DIR / ".env", ".env")
+    # An absolute path is taken as it is.
+    assert settings_alone(repos_dir=tmp_path).repos_dir == tmp_path
+    assert settings_alone(repos_dir=Path("clones")).repos_dir == PROJECT_DIR / "clones"
 
 
 # --- the calls the web page makes ---------------------------------------------------------
@@ -108,11 +129,14 @@ class FakeBackend:
     """Stands in for the search service: records what it was asked and answers from memory."""
 
     answer_model = "claude-test"
+    typical_answer_cost = 0.022
 
     def __init__(self, can_answer: bool = True, answer_local: bool = False) -> None:
         self.can_answer = can_answer
         self.answer_local = answer_local
         self.calls: list[tuple[Any, ...]] = []
+        self.stopped = threading.Event()
+        """Set when an answer in the making learnt that nobody reads it any more."""
 
     def repositories(self) -> list[Repository]:
         return [Repository("httpx", "a" * 40, 89, 1512, 1499)]
@@ -125,12 +149,46 @@ class FakeBackend:
             raise UnknownRepositoryError("'missing' is not indexed")
         return [RESULT], timed("classify", "keyword search")
 
-    def ask(self, repo: str, question: str, sources: int = 8) -> tuple[AnswerResult, Stages]:
+    def ask(
+        self,
+        repo: str,
+        question: str,
+        sources: int = 8,
+        listener: AskListener | None = None,
+    ) -> tuple[AnswerResult, Stages]:
         self.calls.append(("ask", repo, question))
         if not self.can_answer:
             raise NotConfiguredError("answers need ANTHROPIC_API_KEY to be set")
+        if repo == "missing":
+            raise UnknownRepositoryError("'missing' is not indexed")
         if question == "fail":
             raise AnswerError("the Anthropic API returned an error (HTTP 529)")
+        stages = Stages(listener.stage if listener else None)
+        with stages.measure("rerank"):
+            pass
+        if listener is not None:
+            listener.sources([SourceView(1, False, RESULT, True), SourceView(2, False, RESULT)])
+            listener.claim(Claim("It returns two [1].", 1))
+            listener.restart()
+            if question == "fail later":
+                raise AnswerError("the Anthropic API returned an error (HTTP 529)")
+            if question == "crash later":
+                raise RuntimeError("password=hunter2 at db.internal")
+            if question == "slow":
+                # The model takes its time, telling nothing; then the reader leaves.
+                time.sleep(0.3)
+                try:
+                    while True:
+                        listener.claim(Claim("More.", None))
+                        time.sleep(0.01)
+                except Exception:
+                    self.stopped.set()
+                    raise
+            if question == "pause":
+                time.sleep(0.3)  # the model is quiet for a while
+            listener.claim(Claim("It returns one [1].", 1))
+        with stages.measure("answer"):
+            pass
         answer = AnswerResult(
             text="It returns one [1].",
             answered=True,
@@ -141,7 +199,7 @@ class FakeBackend:
             output_tokens=250,
             cost=0.025,
         )
-        return answer, timed("rerank", "answer")
+        return answer, stages
 
     def impact(self, repo: str, symbol: str, depth: int = 3) -> tuple[ImpactResult, Stages]:
         self.calls.append(("impact", repo, symbol, depth))
@@ -312,6 +370,143 @@ def test_a_failure_of_the_model_api_is_a_502(client: TestClient) -> None:
 
     assert response.status_code == 502
     assert response.json() == {"detail": "the Anthropic API returned an error (HTTP 529)"}
+
+
+def events(body: str) -> list[tuple[str, Any]]:
+    """The server-sent events of a reply, as (event, data); comments left out."""
+    found = []
+    for block in body.split("\n\n"):
+        lines = [line for line in block.splitlines() if line and not line.startswith(":")]
+        if lines:
+            fields = dict(line.split(": ", 1) for line in lines)
+            found.append((fields["event"], json.loads(fields["data"])))
+    return found
+
+
+def test_an_answer_can_be_watched_as_it_comes_together(client: TestClient) -> None:
+    response = client.post("/api/ask/stream", json={"repo": "httpx", "question": "What does f do?"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    told = events(response.text)
+    assert [kind for kind, _ in told] == [
+        "stage",
+        "sources",
+        "claim",
+        "restart",
+        "claim",
+        "stage",
+        "done",
+    ]
+    assert told[0][1]["stage"] == "rerank"
+    assert [source["followed"] for source in told[1][1]["sources"]] == [True, False]
+    assert not any(source["cited"] for source in told[1][1]["sources"])  # not known yet
+    assert told[2][1] == {"text": "It returns two [1].", "source": 1}
+    # Last, exactly what /api/ask returns for the same question.
+    whole = client.post("/api/ask", json={"repo": "httpx", "question": "What does f do?"}).json()
+    done = told[-1][1]
+    assert {key: value for key, value in done.items() if key not in ("timings", "total_ms")} == {
+        key: value for key, value in whole.items() if key not in ("timings", "total_ms")
+    }
+    assert [entry["stage"] for entry in done["timings"]] == ["rerank", "answer"]
+
+
+@pytest.mark.parametrize(
+    ("question", "repo", "code"),
+    [("fail", "httpx", 502), ("anything", "missing", 404)],
+)
+def test_a_question_that_cannot_be_asked_is_refused_before_any_event(
+    client: TestClient, question: str, repo: str, code: int
+) -> None:
+    response = client.post("/api/ask/stream", json={"repo": repo, "question": question})
+
+    assert response.status_code == code
+    assert response.headers["content-type"] == "application/json"
+    assert "detail" in response.json()
+    unconfigured = TestClient(create_app({}, backend=FakeBackend(can_answer=False)))
+    refused = unconfigured.post("/api/ask/stream", json={"repo": "httpx", "question": "q"})
+    assert refused.status_code == 503
+
+
+def test_a_failure_after_the_answer_started_is_the_last_event(client: TestClient) -> None:
+    failed = events(
+        client.post("/api/ask/stream", json={"repo": "httpx", "question": "fail later"}).text
+    )
+    assert failed[-1] == (
+        "error",
+        {"detail": "the Anthropic API returned an error (HTTP 529)", "status": 502},
+    )
+
+    crashed = client.post("/api/ask/stream", json={"repo": "httpx", "question": "crash later"})
+    assert events(crashed.text)[-1] == ("error", {"detail": "Internal Server Error", "status": 500})
+    assert "hunter2" not in crashed.text  # what an unexpected error says stays in the log
+
+
+def test_a_quiet_model_does_not_let_the_connection_go_idle(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api, "_KEEP_ALIVE_SECONDS", 0.05)
+    response = client.post("/api/ask/stream", json={"repo": "httpx", "question": "pause"})
+
+    assert ": still working\n\n" in response.text
+    assert events(response.text)[-1][0] == "done"
+
+
+def test_a_reader_that_leaves_stops_the_answer(backend: FakeBackend) -> None:
+    app = create_app({}, backend=backend)
+    request = json.dumps({"repo": "httpx", "question": "slow"}).encode()
+    status_codes: list[int] = []
+
+    async def run() -> None:
+        first_event = anyio.Event()
+        delivered = False
+
+        async def receive() -> dict[str, Any]:
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": request, "more_body": False}
+            await first_event.wait()
+            return {"type": "http.disconnect"}  # the page was closed
+
+        async def send(message: MutableMapping[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                status_codes.append(message["status"])
+            if message["type"] == "http.response.body" and message.get("body"):
+                first_event.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/ask/stream",
+            "raw_path": b"/api/ask/stream",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("127.0.0.1", 50000),
+            "server": ("127.0.0.1", 8000),
+        }
+        await app(scope, receive, send)
+
+    anyio.run(run)
+
+    assert status_codes == [200]
+    # The answer was stopped where it was, not finished for nobody.
+    assert backend.stopped.wait(timeout=5)
+
+
+def test_a_report_after_the_reader_left_stops_the_work() -> None:
+    relay = api._Relay()
+    relay.stage("rerank", 1.0)
+    relay.gone.set()
+
+    with pytest.raises(api._ReaderGoneError):
+        relay.claim(Claim("Too late.", None))
+    assert relay.next() == ("stage", {"stage": "rerank", "ms": 1.0})
 
 
 def test_impact_lists_dependents_and_counts_the_guesses(

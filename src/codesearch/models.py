@@ -6,10 +6,13 @@ The rest of the code depends only on the two protocols, so where a model runs
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from codesearch.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 # Chunks are capped by size at chunking time; this is a safety net for the
 # occasional very long line. It also bounds the cost of a batch on a CPU.
@@ -43,6 +46,43 @@ class DeviceUnavailableError(RuntimeError):
 # How many texts go through a model at once. A GPU has the memory for large
 # batches and is mostly idle on small ones; a CPU gains nothing past a few.
 _BATCH_SIZE = {"cpu": 8, "cuda": 64}
+
+
+def _out_of_memory(error: BaseException) -> bool:
+    import torch
+
+    return isinstance(error, torch.OutOfMemoryError)
+
+
+def _free_memory() -> None:
+    import torch
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def shrinking[T](
+    run: Callable[[int], T],
+    batch_size: int,
+    out_of_memory: Callable[[BaseException], bool] = _out_of_memory,
+    free: Callable[[], None] = _free_memory,
+) -> T:
+    """``run(batch_size)``, and again with half the batch each time a GPU runs out of memory.
+
+    How much a batch needs depends on the GPU, on what else is running on it
+    and on how long the texts are, so no fixed size suits every machine. A
+    4 GB card that runs out at 64 texts does the same work at 16; a batch of
+    one that does not fit is a real failure and is raised.
+    """
+    while True:
+        try:
+            return run(batch_size)
+        except Exception as error:
+            if batch_size == 1 or not out_of_memory(error):
+                raise
+            free()
+            batch_size = max(1, batch_size // 2)
+            logger.warning("the GPU ran out of memory; trying again %d texts at a time", batch_size)
 
 
 def resolve_device(wanted: str, gpu_available: Callable[[], bool] | None = None) -> str:
@@ -110,11 +150,14 @@ class LocalEmbedder:
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
-        vectors = self._model.encode(
-            list(texts),
-            batch_size=batch_size_for(max(len(text) for text in texts), self._batch_size),
-            normalize_embeddings=True,
-            show_progress_bar=False,
+        vectors = shrinking(
+            lambda size: self._model.encode(
+                list(texts),
+                batch_size=size,
+                normalize_embeddings=True,
+                show_progress_bar=False,
+            ),
+            batch_size_for(max(len(text) for text in texts), self._batch_size),
         )
         return [[float(value) for value in vector] for vector in vectors]
 
@@ -179,10 +222,13 @@ class LocalReranker:
     def score(self, query: str, texts: Sequence[str]) -> list[float]:
         if not texts:
             return []
-        scores = self._model.predict(
-            [(query, text) for text in texts],
-            batch_size=self._batch_size,
-            show_progress_bar=False,
+        scores = shrinking(
+            lambda size: self._model.predict(
+                [(query, text) for text in texts],
+                batch_size=size,
+                show_progress_bar=False,
+            ),
+            self._batch_size,
         )
         return [float(score) for score in scores]
 

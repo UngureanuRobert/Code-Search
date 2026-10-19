@@ -12,8 +12,10 @@ from collections.abc import Iterator
 
 import pytest
 from qdrant_client import models
+from sqlalchemy import text
 
 from codesearch import store
+from codesearch.languages import is_test_path
 from codesearch.search import Searcher
 from conftest import RepoBuilder, require_services
 from test_incremental import Sandbox
@@ -89,6 +91,39 @@ def test_the_single_modes_search_everything(searcher: Searcher) -> None:
         "tests/test_cart.py",
     }
     assert {hit.path for hit in searcher.semantic("total prices")} == {IMPLEMENTATION, *TESTS}
+
+
+def test_the_database_tells_test_code_apart_as_the_search_does(sandbox: Sandbox) -> None:
+    # A search by name puts tests last; it once did so only for `tests/` at the top.
+    paths = [
+        "tests/test_cart.py",
+        "shop/tests/helpers.py",
+        "shop/Testing/data.py",
+        "shop/test_cart.py",
+        "shop/cart_test.go",
+        "conftest.py",
+        "shop/tests.py",
+        "test",
+        "shop/cart.py",
+        "shop/testimony.py",
+        "shop/latest_tests.md",
+        "contest.py",
+        "shop/attest/cart.py",
+        ".test_hidden",
+        "shop/Test_cart.py",
+    ]
+    with sandbox.engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                f"SELECT p, {store.is_test_path_sql('p')} AS test "
+                "FROM unnest(CAST(:paths AS text[])) AS p"
+            ),
+            {"paths": paths},
+        )
+        in_sql = {row.p: row.test for row in rows}
+
+    assert in_sql == {path: is_test_path(path) for path in paths}
+    assert sum(in_sql.values()) == 8  # both kinds are there to compare
 
 
 def test_an_index_written_before_tests_were_marked_is_searched_whole(

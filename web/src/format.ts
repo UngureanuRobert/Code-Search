@@ -31,6 +31,14 @@ export function formatCost(dollars: number): string {
   return dollars < 0.01 ? "under $0.01" : `$${dollars.toFixed(2)}`;
 }
 
+/** The stages with one more that finished: a stage that ran again adds to its time. */
+export function addStage(stages: readonly StageTime[], finished: StageTime): StageTime[] {
+  if (!stages.some((entry) => entry.stage === finished.stage)) return [...stages, finished];
+  return stages.map((entry) =>
+    entry.stage === finished.stage ? { stage: entry.stage, ms: entry.ms + finished.ms } : entry,
+  );
+}
+
 export interface StageShare extends StageTime {
   /** Share of the total time, between 0 and 100. */
   percent: number;

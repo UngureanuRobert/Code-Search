@@ -19,7 +19,13 @@ from codesearch.evaluation import (
 from codesearch.indexer import module_name, searchable_text
 from codesearch.languages import is_test_path
 from codesearch.lexical import document_vector, query_vector, tokenize
-from codesearch.models import DeviceUnavailableError, batch_size_for, resolve_device
+from codesearch.models import (
+    DeviceUnavailableError,
+    _out_of_memory,
+    batch_size_for,
+    resolve_device,
+    shrinking,
+)
 from codesearch.search import Hit, about_tests, classify, code_names, fuse
 from codesearch.timing import Stages
 
@@ -293,6 +299,58 @@ def test_asking_for_a_gpu_that_is_not_there_fails_instead_of_using_the_cpu() -> 
     # On a rented GPU a quiet fall back would run for hours at CPU speed.
     with pytest.raises(DeviceUnavailableError, match="cannot use a GPU"):
         resolve_device("cuda", lambda: False)
+
+
+class OutOfMemoryError(Exception):
+    """Stands in for torch.OutOfMemoryError."""
+
+
+def test_a_batch_that_does_not_fit_on_the_gpu_is_halved_until_it_does() -> None:
+    tried: list[int] = []
+    freed: list[None] = []
+
+    def run(size: int) -> str:
+        tried.append(size)
+        if size > 16:  # what a small card holds
+            raise OutOfMemoryError
+        return f"done {size} at a time"
+
+    def oom(error: BaseException) -> bool:
+        return isinstance(error, OutOfMemoryError)
+
+    result = shrinking(run, 64, out_of_memory=oom, free=lambda: freed.append(None))
+
+    assert result == "done 16 at a time"
+    assert tried == [64, 32, 16]
+    assert len(freed) == 2  # what the failed tries held is given back each time
+
+
+def test_only_running_out_of_memory_is_tried_again() -> None:
+    def oom(error: BaseException) -> bool:
+        return isinstance(error, OutOfMemoryError)
+
+    def broken(size: int) -> None:
+        raise ValueError("a real failure")
+
+    with pytest.raises(ValueError, match="a real failure"):
+        shrinking(broken, 64, out_of_memory=oom, free=lambda: None)
+
+    tried: list[int] = []
+
+    def never_fits(size: int) -> None:
+        tried.append(size)
+        raise OutOfMemoryError
+
+    with pytest.raises(OutOfMemoryError):  # not even one text fits: that is the failure
+        shrinking(never_fits, 4, out_of_memory=oom, free=lambda: None)
+    assert tried == [4, 2, 1]
+
+
+def test_the_real_out_of_memory_error_is_recognised() -> None:
+    import torch
+
+    assert _out_of_memory(torch.OutOfMemoryError("CUDA out of memory"))
+    assert not _out_of_memory(RuntimeError("something else"))
 
 
 def test_a_profile_reports_each_stage_with_its_share_of_the_time() -> None:

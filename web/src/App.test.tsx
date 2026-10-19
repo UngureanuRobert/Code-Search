@@ -81,7 +81,15 @@ const CHANGES: ChangesResponse = {
   total_ms: 4,
 };
 
-/** A server made of canned replies; remembers what it was sent. */
+/** Server-sent events, as the server writes them. */
+function sse(...events: Array<[string, unknown]>): string {
+  return events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+}
+
+/**
+ * A server made of canned replies; remembers what it was sent. A streamed
+ * answer is given as its last event, unless the reply is the events themselves.
+ */
 function serve(replies: Record<string, unknown>, info: Info | number = INFO) {
   const sent: Array<{ path: string; body: unknown }> = [];
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
@@ -92,6 +100,10 @@ function serve(replies: Record<string, unknown>, info: Info | number = INFO) {
     sent.push({ path, body: JSON.parse(String(init?.body)) });
     const reply = replies[path];
     if (reply === undefined) return new Response(JSON.stringify({ detail: "no such thing" }), { status: 404 });
+    if (path === "/api/ask/stream") {
+      const events = typeof reply === "string" ? reply : sse(["done", reply]);
+      return new Response(events, { headers: { "Content-Type": "text/event-stream" } });
+    }
     return new Response(JSON.stringify(reply));
   });
   return sent;
@@ -174,7 +186,7 @@ describe("the page", () => {
   });
 
   it("states the cost before asking and links each citation to its source", async () => {
-    const sent = serve({ "/api/ask": ANSWER });
+    const sent = serve({ "/api/ask/stream": ANSWER });
     render(<App />);
     const { user, panel } = await open("Ask");
 
@@ -184,7 +196,7 @@ describe("the page", () => {
 
     const citation = await within(panel).findByRole("link", { name: "[1]" });
     expect(citation.getAttribute("href")).toBe("#source-1");
-    expect(sent).toEqual([{ path: "/api/ask", body: { repo: "httpx", question: "How is a request sent?" } }]);
+    expect(sent).toEqual([{ path: "/api/ask/stream", body: { repo: "httpx", question: "How is a request sent?" } }]);
     expect(within(panel).getByText("In short:").tagName).toBe("STRONG"); // not shown as **In short:**
     expect(within(panel).getByText("_send").tagName).toBe("CODE");
     expect(within(panel).getByText("[1] cited")).toBeTruthy();
@@ -200,7 +212,7 @@ describe("the page", () => {
       { ...HIT, path: "httpx/_api.py", number: 2, cited: false, followed: true },
       { ...HIT, path: "httpx/_models.py", number: 3, cited: false, followed: false },
     ];
-    serve({ "/api/ask": { ...ANSWER, sources: chain } });
+    serve({ "/api/ask/stream": { ...ANSWER, sources: chain } });
     render(<App />);
     const { user, panel } = await open("Ask");
 
@@ -215,7 +227,7 @@ describe("the page", () => {
 
   it("says that a local model is free and slow, and asks without quoting a price", async () => {
     const local = { ...INFO, answer_model: "qwen3.5:4b", answer_local: true, typical_answer_cost_usd: 0 };
-    serve({ "/api/ask": { ...ANSWER, model: "qwen3.5:4b", cost_usd: 0 } }, local);
+    serve({ "/api/ask/stream": { ...ANSWER, model: "qwen3.5:4b", cost_usd: 0 } }, local);
     render(<App />);
     const { user, panel } = await open("Ask");
 
@@ -227,6 +239,73 @@ describe("the page", () => {
     expect(await within(panel).findByText("[1] cited")).toBeTruthy();
     expect(within(panel).getByText(/this answer was free/)).toBeTruthy();
     expect(within(panel).queryByText(/this answer cost/)).toBeNull();
+  });
+
+  it("shows the answer as it is written, then the checked answer", async () => {
+    const encoder = new TextEncoder();
+    let finish = () => {};
+    vi.stubGlobal("fetch", async (path: string) => {
+      if (path === "/api/info") return new Response(JSON.stringify(INFO));
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const unchecked = ANSWER.sources.map((source) => ({ ...source, cited: false }));
+          controller.enqueue(
+            encoder.encode(
+              sse(
+                ["stage", { stage: "rerank", ms: 7000 }],
+                ["sources", { sources: unchecked }],
+                ["claim", { text: "A first try [1].", source: 1 }],
+                ["restart", {}],
+                ["claim", { text: "It hands the request to `_send` [1].", source: 1 }],
+              ),
+            ),
+          );
+          finish = () => {
+            controller.enqueue(encoder.encode(sse(["done", ANSWER])));
+            controller.close();
+          };
+        },
+      });
+      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    });
+    render(<App />);
+    const { user, panel } = await open("Ask");
+
+    await user.type(within(panel).getByRole("textbox"), "How is a request sent?");
+    await user.click(within(panel).getByRole("button", { name: "Ask (about $0.02)" }));
+
+    const soFar = await within(panel).findByRole("region", { name: "The answer so far" });
+    expect(soFar.textContent).toContain("It hands the request to _send");
+    expect(soFar.textContent).not.toContain("A first try"); // the model started over
+    expect(within(soFar).getByRole("link", { name: "[1]" }).getAttribute("href")).toBe("#source-1");
+    expect(within(panel).getByRole("button", { name: "Working…" })).toBeTruthy();
+    const timings = within(panel).getByRole("region", { name: "Time per stage" });
+    expect(within(timings).getByText(/rerank/)).toBeTruthy();
+    expect(within(panel).getByText("[2]")).toBeTruthy(); // the sources, before the answer is done
+
+    finish();
+
+    expect(await within(panel).findByText("[1] cited")).toBeTruthy();
+    expect(within(panel).queryByRole("region", { name: "The answer so far" })).toBeNull();
+    expect(within(panel).getByText(/this answer cost \$0\.03/)).toBeTruthy();
+  });
+
+  it("shows why an answer stopped half way", async () => {
+    serve({
+      "/api/ask/stream": sse(
+        ["stage", { stage: "rerank", ms: 10 }],
+        ["error", { detail: "the Anthropic API returned an error (HTTP 529)", status: 502 }],
+      ),
+    });
+    render(<App />);
+    const { user, panel } = await open("Ask");
+
+    await user.type(within(panel).getByRole("textbox"), "How is a request sent?");
+    await user.click(within(panel).getByRole("button", { name: "Ask (about $0.02)" }));
+
+    expect((await within(panel).findByRole("alert")).textContent).toBe(
+      "the Anthropic API returned an error (HTTP 529)",
+    );
   });
 
   it("switches asking off when the server has no API key", async () => {

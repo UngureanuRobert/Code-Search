@@ -6,6 +6,8 @@ the service then answers the same calls the web page makes.
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -16,7 +18,7 @@ from qdrant_client import QdrantClient
 from sqlalchemy import text
 
 from codesearch import store
-from codesearch.answering import Answer, Source
+from codesearch.answering import Answer, Claim, ClaimListener, Source
 from codesearch.api import create_app
 from codesearch.config import Settings, get_settings
 from codesearch.history import update_history
@@ -27,6 +29,7 @@ from codesearch.service import (
     AnswerError,
     NotConfiguredError,
     Service,
+    SourceView,
     UnknownRepositoryError,
     UnknownSymbolError,
 )
@@ -139,11 +142,18 @@ def world(repo: RepoBuilder) -> Iterator[World]:
         found.loads.append(model)
         return WordReranker("refund")
 
-    def answer(question: str, sources: Sequence[Source], followed: Followed) -> Answer:
+    def answer(
+        question: str,
+        sources: Sequence[Source],
+        followed: Followed,
+        listener: ClaimListener | None,
+    ) -> Answer:
         found.asked.append((question, len(sources)))
         found.chains.append(followed)
         if question == "unreachable":
             raise ModelError("could not reach the model")
+        if listener is not None:
+            listener.claim(Claim("It is charged in pay [1].", 1))
         return Answer(
             "It is charged in pay [1].", True, (sources[0],), (9,), "claude-test", 4000, 200, 0.02
         )
@@ -253,6 +263,80 @@ def test_an_answer_about_a_chain_of_calls_is_given_the_chain_first(world: World)
         Followed(3, "chain", (("nightly_report", "checkout", "price"),))
     ]  # and the model is told which those are
     assert "follow calls" in names(stages)
+
+
+class Watcher:
+    """Writes down what it is told while an answer comes together."""
+
+    def __init__(self) -> None:
+        self.told: list[tuple[str, object]] = []
+
+    def stage(self, name: str, milliseconds: float) -> None:
+        self.told.append(("stage", name))
+
+    def sources(self, sources: Sequence[SourceView]) -> None:
+        self.told.append(("sources", [(view.number, view.cited) for view in sources]))
+
+    def claim(self, claim: Claim) -> None:
+        self.told.append(("claim", claim.text))
+
+    def restart(self) -> None:
+        self.told.append(("restart", None))
+
+
+def test_whoever_waits_for_an_answer_is_told_how_it_comes_along(world: World) -> None:
+    watcher = Watcher()
+    answer, stages = world.service.ask(world.name, "where is the fee charged?", listener=watcher)
+
+    kinds = [kind for kind, _ in watcher.told]
+    # Every stage as it ends, the sources before the model is asked, its claims as written.
+    # A stage that runs twice (loading the embedder, then the reranker) is told twice.
+    told_stages = [name for kind, name in watcher.told if kind == "stage"]
+    assert list(dict.fromkeys(told_stages)) == names(stages)
+    assert told_stages.count("load models") == 2
+    assert kinds.index("sources") < kinds.index("claim") < len(kinds) - 1
+    assert watcher.told[-1] == ("stage", "answer")
+    (listed,) = [value for kind, value in watcher.told if kind == "sources"]
+    assert listed == [(source.number, False) for source in answer.sources]  # cited: not yet
+    assert ("claim", "It is charged in pay [1].") in watcher.told
+
+
+def test_a_search_by_name_does_not_wait_while_the_models_are_busy(world: World) -> None:
+    # Another request is reranking, say, and holds the models for as long as that takes.
+    busy = threading.Event()
+    release = threading.Event()
+
+    def other_request() -> None:
+        with world.service._models:
+            busy.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=other_request)
+    holder.start()
+    busy.wait(5)
+    try:
+        started = time.perf_counter()
+        results, stages = world.service.search(world.name, "Shop.pay", mode="symbol")
+        assert time.perf_counter() - started < 5
+        assert results[0].path == "shop.py"
+        assert "wait for models" not in names(stages)
+
+        # A search that needs a model takes its turn, and says how long it queued.
+        waited: list[list[str]] = []
+        searching = threading.Thread(
+            target=lambda: waited.append(
+                names(world.service.search(world.name, "refund", mode="semantic")[1])
+            )
+        )
+        searching.start()
+        time.sleep(0.2)
+        assert waited == []  # still waiting for its turn
+    finally:
+        release.set()
+        holder.join()
+    searching.join(10)
+    assert waited
+    assert "wait for models" in waited[0]
 
 
 def test_a_model_api_failure_becomes_a_message_fit_to_show(world: World) -> None:

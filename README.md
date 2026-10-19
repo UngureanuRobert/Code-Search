@@ -71,7 +71,11 @@ do.
 links to the source it cites. The bar shows where the 45 seconds of this first
 question went: 26 s loading the models, 13 s reranking, 6 s for the model's
 answer. The picture was taken with the paid model; with the free one that
-last part takes about a minute on a laptop without a GPU.
+last part takes about a minute on a laptop without a GPU. That minute is not
+spent looking at a spinner: each stage appears as it ends, then the sources,
+then the answer a claim at a time as the model writes it, and the checked
+answer replaces it when it is complete (`/api/ask/stream`, server-sent events;
+`/api/ask` returns the same answer in one piece).
 
 | | |
 |---|---|
@@ -652,6 +656,10 @@ History search, 72 questions, 11,679 ms per question on average:
 - The first search after the server starts also loads the models, about 13 s.
   That is reported as a stage of its own. Searching by name, impact and the
   history of a definition use no model and answer in 15 to 35 ms.
+- Requests take turns at the two models, one at a time, because they use every
+  core or all of a small GPU. Nothing else waits for them: a search by name
+  answers in its milliseconds while another request is reranking, and a search
+  that did have to wait says so in a stage of its own, "wait for models".
 - These are CPU numbers. The models are behind two small interfaces so that
   they can run on a GPU instead; that has not been done here.
 
@@ -690,6 +698,36 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 11 | Better results: test files left out of the combined search; calls on a variable resolved through what it holds | done |
 | 12 | Running on a rented GPU: device setting, GPU build of PyTorch, an install script for a machine without Docker, a step-by-step guide | done, except on a real GPU |
 | 13 | Following calls: the calls a question asks about are among the sources of its answer. Answers from a free model on the machine itself, measured against the paid one | done; a larger free model on a GPU not measured |
+| 14 | Ready for use by more than one person: requests wait only for the models, not for each other; answers shown as they are written; failures that pass by themselves retried; faults found in a review fixed | done; see below |
+
+Phase 14 fixed what a review of the whole code found, each with a test:
+
+- a reply from Claude without text, or with JSON cut short, failed the request
+  instead of being reported as an answer cut off;
+- the fallback model and the prices were fixed to the default model: set to
+  another one, every question failed or was priced wrong. Models are now priced
+  from a list (`CODESEARCH_ANSWER_INPUT_PRICE` and `_OUTPUT_PRICE` for others),
+  and only a model that can decline is given a fallback;
+- connections to PostgreSQL that died with a restart of the database failed the
+  next requests; they are tried before use;
+- one lock covered whole requests, so a search by name waited behind someone
+  else's reranking; it now covers the models alone;
+- a hit whose row was missing failed an answer instead of being left out, as it
+  is from a search;
+- the background job: Redis handed a job that ran longer than an hour to a
+  second worker, and a fetch or a database that was out of reach for a moment
+  lost the push. The visibility timeout is a day, and such failures are retried
+  six times with growing pauses;
+- a GPU that ran out of memory failed the indexing; the batch is now halved
+  until it fits;
+- a search by name put only `tests/` at the top level after the code, not the
+  test files elsewhere that every other search recognises;
+- `.env`, `repos/` and the page were looked for in the directory a command ran
+  from; they are found in the project wherever it runs from;
+- `search` and `changes` loaded the models before saying that `--mode` was
+  wrong;
+- what a function calls was looked up by reading every edge of the snapshot;
+  an index serves it now (migration 0012).
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.

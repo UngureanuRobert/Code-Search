@@ -9,16 +9,23 @@ with a stand-in and this module against the real services.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Protocol
 
 from qdrant_client import QdrantClient
 from sqlalchemy import Engine
 
 from codesearch import llm, store
-from codesearch.answering import Answer, Source, answer_question, number_sources
+from codesearch.answering import (
+    Answer,
+    ClaimListener,
+    Source,
+    answer_question,
+    number_sources,
+)
 from codesearch.config import Settings
 from codesearch.graph import Edge, dependents
 from codesearch.models import (
@@ -33,10 +40,12 @@ from codesearch.search import CommitHit, Followed, HistorySearcher, Hit, Searche
 from codesearch.timing import Stages
 
 Mode = Literal["symbol", "keyword", "semantic", "hybrid", "rerank"]
-# (question, sources, which of the first sources came from following calls)
-Answerer = Callable[[str, Sequence[Source], Followed], Answer]
+# (question, sources, which of the first sources came from following calls, who is
+# told each claim as it is written)
+Answerer = Callable[[str, Sequence[Source], Followed, ClaimListener | None], Answer]
 
 _LOADING = "load models"
+_WAITING = "wait for models"
 
 
 class UnknownRepositoryError(LookupError):
@@ -106,6 +115,18 @@ class AnswerResult:
     """Dollars spent on this answer."""
 
 
+class AskListener(ClaimListener, Protocol):
+    """Told how an answer is coming along, before it is complete."""
+
+    def stage(self, name: str, milliseconds: float) -> None:
+        """A stage finished, and took this long."""
+        ...
+
+    def sources(self, sources: Sequence[SourceView]) -> None:
+        """What the model will be given; none of it is marked as cited yet."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class DependentView:
     path: str
@@ -156,8 +177,11 @@ class Service:
         # A stand-in answerer, as tests pass, comes without a model to describe.
         self._model = None if answerer else llm.from_settings(settings)
         self._answerer = answerer or _answerer_for(self._model)
-        # The models use every core and a lot of memory: one request at a time.
-        self._lock = threading.Lock()
+        # The models use every core, or all of a small GPU, and a lot of memory: one
+        # request uses them at a time. Everything else (the database, the vectors, the
+        # model that writes answers) serves many at once, so a search by name never
+        # waits behind someone else's reranking.
+        self._models = threading.Lock()
 
     @property
     def can_answer(self) -> bool:
@@ -173,6 +197,13 @@ class Service:
         """Whether answers come from a model on hardware of ours: free, and slower."""
         return self._model.local if self._model else False
 
+    @property
+    def typical_answer_cost(self) -> float:
+        """Dollars a question usually costs, to say before it is asked; 0 for a local model."""
+        if self._model is None or self._model.local:
+            return 0.0
+        return llm.typical_cost(self._model)
+
     def repositories(self) -> list[Repository]:
         with self._engine.connect() as connection:
             return [Repository(**row) for row in store.list_repositories(connection)]
@@ -182,15 +213,24 @@ class Service:
     ) -> tuple[list[CodeResult], Stages]:
         """Search the code of an indexed repository."""
         stages = Stages()
-        with self._lock:
-            hits = self._code_hits(repo, query, mode, limit, stages)
-            return self._with_text(hits, stages), stages
+        hits = self._code_hits(repo, query, mode, limit, stages)
+        return [result for _, result in self._with_text(hits, stages)], stages
 
-    def ask(self, repo: str, question: str, sources: int = 8) -> tuple[AnswerResult, Stages]:
+    def ask(
+        self,
+        repo: str,
+        question: str,
+        sources: int = 8,
+        listener: AskListener | None = None,
+    ) -> tuple[AnswerResult, Stages]:
         """Answer a question from the best search results, with checked citations.
 
         When the question names two definitions that calls lead between, or
         one function that calls others, that code comes first among the sources.
+
+        ``listener`` is told each stage as it finishes, the sources once they are
+        found and each claim as the model writes it, so that someone can watch
+        an answer that takes a minute come together.
         """
         if self._answerer is None:
             raise NotConfiguredError(_NO_KEY)
@@ -198,16 +238,21 @@ class Service:
         problem = self._model.unavailable() if self._model is not None else None
         if problem is not None:
             raise NotConfiguredError(problem)
-        stages = Stages()
-        with self._lock:
-            hits, followed = self._searcher(repo, "rerank", stages).sources(
-                question, sources, stages
+        stages = Stages(listener.stage if listener is not None else None)
+        hits, followed = self._searcher(repo, "rerank", stages).sources(question, sources, stages)
+        found = self._with_text(hits, stages)
+        numbered = number_sources([hit for hit, _ in found], [result.text for _, result in found])
+        results = [result for _, result in found]
+        if listener is not None:
+            listener.sources(
+                [
+                    SourceView(source.number, False, result, source.number <= followed.count)
+                    for source, result in zip(numbered, results, strict=True)
+                ]
             )
-            results = self._with_text(hits, stages)
-        numbered = number_sources(hits, [result.text for result in results])
         with stages.measure("answer"):
             try:
-                answer = self._answerer(question, numbered, followed)
+                answer = self._answerer(question, numbered, followed, listener)
             except llm.ModelError as error:
                 raise AnswerError(str(error)) from error
         cited = {source.number for source in answer.citations}
@@ -267,21 +312,20 @@ class Service:
             state = store.history_state(connection, repo)
         if state is None:
             raise UnknownRepositoryError(f"no history is stored for {repo!r}")
-        with self._lock:
-            searcher = HistorySearcher(
-                engine=self._engine,
-                qdrant=self._qdrant,
-                collection=self._settings.qdrant_history_collection,
-                repo=repo,
-                embedder=self._embedder(state.embedding_model, stages),
-                reranker=self._reranker_for(mode, stages),
-            )
-            hits: list[CommitHit]
-            if mode in ("hybrid", "rerank"):
-                hits = searcher.hybrid(query, limit, rerank=mode == "rerank", stages=stages)
-            else:
-                with stages.measure(f"{mode} search"):
-                    hits = getattr(searcher, mode)(query, limit)
+        searcher = HistorySearcher(
+            engine=self._engine,
+            qdrant=self._qdrant,
+            collection=self._settings.qdrant_history_collection,
+            repo=repo,
+            embedder=self._embedder(state.embedding_model, stages),
+            reranker=self._reranker_for(mode, stages),
+        )
+        hits: list[CommitHit]
+        if mode in ("hybrid", "rerank"):
+            hits = searcher.hybrid(query, limit, rerank=mode == "rerank", stages=stages)
+        else:
+            with stages.measure(f"{mode} search"):
+                hits = getattr(searcher, mode)(query, limit)
         with stages.measure("load text"), self._engine.connect() as connection:
             shas = [hit.sha for hit in hits]
             rows = store.fetch_commits(connection, repo, shas)
@@ -300,6 +344,7 @@ class Service:
                 score=hit.score,
             )
             for hit in hits
+            if hit.sha in rows  # as for code: a point whose row is gone is left out
         ]
         return results, stages
 
@@ -331,29 +376,49 @@ class Service:
             reranker=self._reranker_for(mode, stages),
         )
 
-    def _with_text(self, hits: Sequence[Hit], stages: Stages) -> list[CodeResult]:
+    def _with_text(self, hits: Sequence[Hit], stages: Stages) -> list[tuple[Hit, CodeResult]]:
+        """Each hit with its text. A hit whose row is gone is left out (see Searcher._rerank)."""
         with stages.measure("load text"), self._engine.connect() as connection:
             rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
         return [
-            CodeResult(
-                hit.path,
-                hit.start_line,
-                hit.end_line,
-                hit.kind,
-                hit.symbol,
-                hit.score,
-                str(rows[hit.chunk_id]["text"]),
+            (
+                hit,
+                CodeResult(
+                    hit.path,
+                    hit.start_line,
+                    hit.end_line,
+                    hit.kind,
+                    hit.symbol,
+                    hit.score,
+                    str(rows[hit.chunk_id]["text"]),
+                ),
             )
             for hit in hits
-            if hit.chunk_id in rows  # see Searcher._rerank
+            if hit.chunk_id in rows
         ]
 
     def _embedder(self, name: str, stages: Stages) -> Embedder:
         lazy = self._embedders.setdefault(name, LazyEmbedder(name, self._load_embedder))
-        return _TimedEmbedder(lazy, stages)
+        return _TimedEmbedder(lazy, stages, self._models)
 
     def _reranker_for(self, mode: Mode, stages: Stages) -> Reranker | None:
-        return _TimedReranker(self._reranker, stages) if mode == "rerank" else None
+        return _TimedReranker(self._reranker, stages, self._models) if mode == "rerank" else None
+
+
+@contextmanager
+def _turn(lock: threading.Lock, stages: Stages) -> Iterator[None]:
+    """Hold the models for one step of one request.
+
+    Time spent waiting while another request uses them is a stage of its own,
+    so that a slow search says it was slow because it queued.
+    """
+    if not lock.acquire(blocking=False):
+        with stages.measure(_WAITING):
+            lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class _TimedEmbedder:
@@ -364,9 +429,10 @@ class _TimedEmbedder:
     never waits for a model.
     """
 
-    def __init__(self, lazy: LazyEmbedder, stages: Stages) -> None:
+    def __init__(self, lazy: LazyEmbedder, stages: Stages, lock: threading.Lock) -> None:
         self._lazy = lazy
         self._stages = stages
+        self._lock = lock
 
     @property
     def name(self) -> str:
@@ -374,13 +440,16 @@ class _TimedEmbedder:
 
     @property
     def dimension(self) -> int:
-        return self._model().dimension
+        with _turn(self._lock, self._stages):
+            return self._model().dimension
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return self._model().embed_documents(texts)
+        with _turn(self._lock, self._stages):
+            return self._model().embed_documents(texts)
 
     def embed_query(self, text: str) -> list[float]:
-        return self._model().embed_query(text)
+        with _turn(self._lock, self._stages):
+            return self._model().embed_query(text)
 
     def _model(self) -> Embedder:
         if not self._lazy.loaded:
@@ -392,26 +461,33 @@ class _TimedEmbedder:
 class _TimedReranker:
     """The reranker as one request sees it; see `_TimedEmbedder`."""
 
-    def __init__(self, lazy: LazyReranker, stages: Stages) -> None:
+    def __init__(self, lazy: LazyReranker, stages: Stages, lock: threading.Lock) -> None:
         self._lazy = lazy
         self._stages = stages
+        self._lock = lock
 
     @property
     def name(self) -> str:
         return self._lazy.name
 
     def score(self, query: str, texts: Sequence[str]) -> list[float]:
-        if not self._lazy.loaded:
-            with self._stages.measure(_LOADING):
-                self._lazy.model()
-        return self._lazy.score(query, texts)
+        with _turn(self._lock, self._stages):
+            if not self._lazy.loaded:
+                with self._stages.measure(_LOADING):
+                    self._lazy.model()
+            return self._lazy.score(query, texts)
 
 
 def _answerer_for(model: llm.ChatModel | None) -> Answerer | None:
     if model is None:
         return None
 
-    def answer(question: str, sources: Sequence[Source], followed: Followed) -> Answer:
-        return answer_question(question, sources, model=model, followed=followed)
+    def answer(
+        question: str,
+        sources: Sequence[Source],
+        followed: Followed,
+        listener: ClaimListener | None,
+    ) -> Answer:
+        return answer_question(question, sources, model=model, followed=followed, listener=listener)
 
     return answer

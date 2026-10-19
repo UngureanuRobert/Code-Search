@@ -35,7 +35,24 @@ class Snapshot:
 
 @lru_cache
 def get_engine() -> Engine:
-    return create_engine(get_settings().database_url)
+    # A pooled connection outlives a restart of the database. Tried before use, a
+    # dead one is replaced instead of failing the request that drew it.
+    return create_engine(get_settings().database_url, pool_pre_ping=True)
+
+
+def is_test_path_sql(column: str) -> str:
+    """An SQL condition: the path in ``column`` is test code.
+
+    The same rule as `codesearch.languages.is_test_path`: in a test directory,
+    or a file whose name without its extension starts with ``test_``, ends in
+    ``_test`` or is ``test``, ``tests`` or ``conftest``.
+    """
+    stem = f"regexp_replace(regexp_replace({column}, '^.*/', ''), '\\.[^.]*$', '')"
+    return (
+        f"(lower({column}) ~ '(^|/)(test|tests|testing)/' "
+        f"OR left({stem}, 5) = 'test_' OR right({stem}, 5) = '_test' "
+        f"OR {stem} IN ('test', 'tests', 'conftest'))"
+    )
 
 
 def find_snapshot(connection: Connection, repo: str) -> Snapshot | None:
@@ -224,11 +241,11 @@ _SYMBOL_SEARCH = text(
            OR s.fullname = q.dotted
            OR right(s.fullname, length(q.dotted) + 1) = '.' || q.dotted)
     ORDER BY score DESC,
-             (s.path LIKE 'tests/%'),
+             TESTS_LAST,
              CASE s.kind WHEN 'class' THEN 0 WHEN 'function' THEN 1 WHEN 'method' THEN 2 ELSE 3 END,
              length(s.qualname), s.path, s.start_line
     LIMIT :limit
-    """
+    """.replace("TESTS_LAST", is_test_path_sql("s.path"))
 )
 
 

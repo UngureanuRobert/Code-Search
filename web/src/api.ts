@@ -164,11 +164,113 @@ interface Query {
   limit?: number;
 }
 
+/** One claim of an answer that is still being written: not checked yet. */
+export interface Claim {
+  text: string;
+  source: number | null;
+}
+
+/** What is told while an answer comes together, before the answer itself. */
+export interface AskProgress {
+  /** A stage finished; a stage that runs again is told again. */
+  onStage: (stage: StageTime) => void;
+  /** What the model will be given; none of it is marked as cited yet. */
+  onSources: (sources: Source[]) => void;
+  /** A claim, as soon as the model has written it. */
+  onClaim: (claim: Claim) => void;
+  /** The claims told so far do not count: the model writes the answer again. */
+  onRestart: () => void;
+}
+
+interface Question {
+  repo: string;
+  question: string;
+}
+
+/** One server-sent event: `event: <name>` and `data: <json>`. */
+function readEvent(block: string): { name: string; data: unknown } | null {
+  let name = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) name = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+  }
+  // A block of comments only, which the server sends to keep the connection open.
+  if (data.length === 0) return null;
+  return { name, data: JSON.parse(data.join("\n")) as unknown };
+}
+
+/**
+ * Ask, and be told how the answer comes along: the stages as they end, the
+ * sources, and each claim as the model writes it. Resolves with the finished,
+ * checked answer: the same one `/api/ask` gives.
+ */
+async function askStream(body: Question, progress: AskProgress, signal?: AbortSignal): Promise<AskResponse> {
+  let response: Response;
+  try {
+    response = await fetch("/api/ask/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    throw new ApiError("The server cannot be reached. Is `codesearch serve` running?", 0);
+  }
+  if (!response.ok) throw new ApiError(await describe(response), response.status);
+  if (!response.body) throw new ApiError("The server sent no answer.", response.status);
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  for (;;) {
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (error) {
+      if (isAbort(error) || signal?.aborted) throw error;
+      throw new ApiError("The connection to the server was lost before the answer was complete.", 0);
+    }
+    if (chunk.done) break;
+    pending += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
+    let end: number;
+    while ((end = pending.indexOf("\n\n")) >= 0) {
+      const event = readEvent(pending.slice(0, end));
+      pending = pending.slice(end + 2);
+      if (event === null || signal?.aborted) continue;
+      const data = event.data as Record<string, unknown>;
+      switch (event.name) {
+        case "stage":
+          progress.onStage(data as unknown as StageTime);
+          break;
+        case "sources":
+          progress.onSources(data.sources as Source[]);
+          break;
+        case "claim":
+          progress.onClaim(data as unknown as Claim);
+          break;
+        case "restart":
+          progress.onRestart();
+          break;
+        case "done":
+          await reader.cancel();
+          return data as unknown as AskResponse;
+        case "error": {
+          const detail = typeof data.detail === "string" ? data.detail : "Something went wrong.";
+          throw new ApiError(detail, typeof data.status === "number" ? data.status : 500);
+        }
+      }
+    }
+  }
+  throw new ApiError("The connection to the server was lost before the answer was complete.", 0);
+}
+
 export const api = {
   info: (signal?: AbortSignal) => request<Info>("/api/info", { signal }),
   search: (body: Query, signal?: AbortSignal) => post<SearchResponse>("/api/search", body, signal),
-  ask: (body: { repo: string; question: string }, signal?: AbortSignal) =>
-    post<AskResponse>("/api/ask", body, signal),
+  ask: (body: Question, signal?: AbortSignal) => post<AskResponse>("/api/ask", body, signal),
+  askStream,
   impact: (body: { repo: string; symbol: string; depth: number }, signal?: AbortSignal) =>
     post<ImpactResponse>("/api/impact", body, signal),
   changes: (body: Query, signal?: AbortSignal) =>

@@ -15,6 +15,8 @@ import pytest
 from pydantic import SecretStr
 
 from codesearch.answering import (
+    Claim,
+    ClaimReader,
     Source,
     answer_question,
     build_prompt,
@@ -31,6 +33,7 @@ from codesearch.llm import (
     context_window,
     from_settings,
     once,
+    typical_cost,
 )
 from codesearch.search import Followed, Hit
 
@@ -41,34 +44,78 @@ HITS = [
 SOURCES = number_sources(HITS, ["def send(self): ...\n", "## Sending\n\nCall send().\n"])
 
 
-class FakeClient:
-    """Records the request and returns a canned response, like the SDK client would."""
+class FakeStream:
+    """What the SDK's stream helper gives: the text a few characters at a time, then the message."""
 
-    def __init__(self, payload: dict[str, Any] | None, stop_reason: str = "end_turn") -> None:
-        self.request: dict[str, Any] = {}
-        content = (
-            [] if payload is None else [SimpleNamespace(type="text", text=json.dumps(payload))]
-        )
-        self._response = SimpleNamespace(
-            stop_reason=stop_reason,
-            content=[SimpleNamespace(type="thinking", thinking=""), *content],
-            model="claude-opus-5-5",
-            usage=SimpleNamespace(input_tokens=1200, output_tokens=90),
-        )
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
-        self.failure: Exception | None = None
+    def __init__(self, response: Any, text: str) -> None:
+        self._response = response
+        self.text_stream = iter([text[start : start + 7] for start in range(0, len(text), 7)])
 
-    def _create(self, **request: Any) -> Any:
-        self.request = request
-        if self.failure is not None:
-            raise self.failure
+    def __enter__(self) -> FakeStream:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def get_final_message(self) -> Any:
         return self._response
 
 
-def ask(payload: dict[str, Any] | None, stop_reason: str = "end_turn") -> tuple[Any, FakeClient]:
+class FakeClient:
+    """Records the request and streams a canned response, like the SDK client would.
+
+    ``texts`` are the text blocks of the response, when there is to be other
+    than the one block that holds ``payload``.
+    """
+
+    def __init__(
+        self,
+        payload: dict[str, Any] | None,
+        stop_reason: str = "end_turn",
+        texts: list[str] | None = None,
+    ) -> None:
+        self.request: dict[str, Any] = {}
+        if texts is None:
+            texts = [] if payload is None else [json.dumps(payload)]
+        self._text = "".join(texts)
+        self._response = SimpleNamespace(
+            stop_reason=stop_reason,
+            content=[
+                SimpleNamespace(type="thinking", thinking=""),
+                *(SimpleNamespace(type="text", text=text) for text in texts),
+            ],
+            model="claude-opus-5-5",
+            usage=SimpleNamespace(input_tokens=1200, output_tokens=90),
+        )
+        self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self._stream))
+        self.failure: Exception | None = None
+
+    def _stream(self, **request: Any) -> FakeStream:
+        self.request = request
+        if self.failure is not None:
+            raise self.failure
+        return FakeStream(self._response, self._text)
+
+
+def ask(
+    payload: dict[str, Any] | None, stop_reason: str = "end_turn", model: str = "claude-opus-5-5"
+) -> tuple[Any, FakeClient]:
     client = FakeClient(payload, stop_reason)
-    model = ClaudeModel(cast(anthropic.Anthropic, client), "claude-opus-5-5")
-    return answer_question("How is a request sent?", SOURCES, model=model), client
+    claude = ClaudeModel(cast(anthropic.Anthropic, client), model)
+    return answer_question("How is a request sent?", SOURCES, model=claude), client
+
+
+class Heard:
+    """A listener that writes down what it is told while an answer is written."""
+
+    def __init__(self) -> None:
+        self.told: list[Claim | str] = []
+
+    def claim(self, claim: Claim) -> None:
+        self.told.append(claim)
+
+    def restart(self) -> None:
+        self.told.append("restart")
 
 
 class FakeOllama:
@@ -80,13 +127,24 @@ class FakeOllama:
         self.body: Mapping[str, Any] = {}
         self.bodies: list[Mapping[str, Any]] = []
 
-    def __call__(self, url: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+    def __call__(self, url: str, body: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         self.url, self.body = url, body
         self.bodies.append(body)
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(reply, Exception):
             raise reply
-        return reply
+        # Streamed, a reply is many lines; one line that holds all of it reads the same.
+        return list(reply["lines"]) if "lines" in reply else [reply]
+
+
+def in_lines(reply: Mapping[str, Any], size: int = 5) -> dict[str, Any]:
+    """``reply`` as Ollama streams it: the text a few characters a line, then how it ended."""
+    content = reply["message"]["content"]
+    pieces = [
+        {"model": reply["model"], "message": {"content": content[start : start + size]}}
+        for start in range(0, len(content), size)
+    ]
+    return {"lines": [*pieces, {**reply, "message": {"content": ""}}]}
 
 
 def said(payload: Any, **extra: Any) -> dict[str, Any]:
@@ -240,7 +298,8 @@ def test_a_local_model_is_asked_for_the_same_json_and_costs_nothing() -> None:
     assert list(server.body["format"]["properties"]) == ["claims", "answered"]
     claim = server.body["format"]["properties"]["claims"]["items"]
     assert claim["required"] == ["text", "source"]  # no claim without its source
-    assert (server.body["stream"], server.body["think"]) == (False, False)
+    # Sent as it is written, so that it can be read along; never thought aloud first.
+    assert (server.body["stream"], server.body["think"]) == (True, False)
     assert server.body["options"]["temperature"] == 0
 
 
@@ -465,3 +524,145 @@ def test_adjacent_markers_are_all_read() -> None:
 
     assert [source.number for source in valid] == [1, 2]
     assert rejected == (9,)
+
+
+def test_a_paid_reply_without_text_or_with_broken_json_is_cut_off_not_a_crash() -> None:
+    # Both used to escape as a StopIteration or a JSONDecodeError: a 500 for the page.
+    for texts in ([], ['{"claims": [{"text": "It sen']):
+        client = FakeClient(None, texts=texts)
+        model = ClaudeModel(cast(anthropic.Anthropic, client), "claude-opus-5-5")
+        answer = answer_question("How is a request sent?", SOURCES, model=model)
+
+        assert not answer.answered
+        assert "cut off" in answer.text
+
+
+def test_a_reply_that_a_fallback_finished_is_read_whole() -> None:
+    # A decline in the middle of the reply: what the first model wrote, then the rest.
+    whole = json.dumps(claims(("It calls send.", 1)))
+    client = FakeClient(None, texts=[whole[:20], whole[20:]])
+    model = ClaudeModel(cast(anthropic.Anthropic, client), "claude-opus-5-5")
+
+    answer = answer_question("How is a request sent?", SOURCES, model=model)
+
+    assert answer.text == "It calls send [1]."
+
+
+def test_only_a_model_that_can_decline_is_given_a_fallback() -> None:
+    _, opus = ask(claims(("It calls send.", 1)))
+    _, haiku = ask(claims(("It calls send.", 1)), model="claude-haiku-5-5")
+
+    assert opus.request["fallbacks"] == [{"model": "claude-opus-4-8"}]
+    assert opus.request["betas"] == ["server-side-fallback-2026-06-01"]
+    # Sent to a model without the classifiers, the setting is refused and so is every question.
+    assert "fallbacks" not in haiku.request
+    assert "betas" not in haiku.request
+
+
+def test_each_model_is_priced_at_its_own_price(caplog: pytest.LogCaptureFixture) -> None:
+    def priced(model: str, prices: tuple[float, float] | None = None) -> ClaudeModel:
+        return ClaudeModel(cast(anthropic.Anthropic, FakeClient(None)), model, prices)
+
+    assert priced("claude-opus-5-5").cost(10**6, 10**6) == pytest.approx(24.0)
+    assert priced("claude-haiku-5-5").cost(10**6, 10**6) == pytest.approx(0.6)
+    assert priced("claude-fable-5-1").cost(10**6, 0) == pytest.approx(10.0)
+    assert typical_cost(priced("claude-opus-5-5")) == pytest.approx(CLAUDE_TYPICAL_COST)
+    assert typical_cost(priced("claude-sonnet-5-5")) == pytest.approx(CLAUDE_TYPICAL_COST / 2)
+    # A price that was agreed, or that of a model this list does not know yet.
+    assert priced("claude-opus-5-5", (1.0, 2.0)).cost(10**6, 10**6) == pytest.approx(3.0)
+    assert not caplog.records
+    unknown = priced("claude-next")
+    assert unknown.cost(10**6, 10**6) == pytest.approx(24.0)
+    assert "CODESEARCH_ANSWER_INPUT_PRICE" in caplog.text  # said once, where it can be seen
+
+
+def test_the_settings_can_set_the_price_of_the_paid_model() -> None:
+    model = from_settings(
+        Settings.model_construct(
+            answer_provider="anthropic",
+            anthropic_api_key=SecretStr("k"),
+            answer_model="claude-next",
+            answer_input_price=3.0,
+            answer_output_price=15.0,
+        )
+    )
+
+    assert model is not None
+    assert model.cost(10**6, 10**6) == pytest.approx(18.0)
+
+
+def test_each_claim_is_told_as_soon_as_it_is_written() -> None:
+    reply = claims(("`Client.send` sends it.", 1), ("The guide shows how", 2), ("Unsure.", None))
+    heard = Heard()
+    client = FakeClient(reply)
+    model = ClaudeModel(cast(anthropic.Anthropic, client), "claude-opus-5-5")
+
+    answer = answer_question("How is a request sent?", SOURCES, model=model, listener=heard)
+
+    assert heard.told == [
+        Claim("`Client.send` sends it [1].", 1),
+        Claim("The guide shows how [2]", 2),
+        Claim("Unsure.", None),
+    ]
+    # What was read along is what the finished answer says.
+    assert answer.text == " ".join(claim.text for claim in heard.told if isinstance(claim, Claim))
+
+
+def test_a_local_model_that_starts_over_says_so_to_whoever_reads_along() -> None:
+    looping = said(claims(("It calls send.", 1), ("It calls send.", 1)), done_reason="length")
+    heard = Heard()
+    server = FakeOllama(in_lines(looping), in_lines(said(claims(("It sends it.", 1)))))
+    model = OllamaModel("http://127.0.0.1:11434", "qwen3.5:4b", post=server)
+
+    answer = answer_question("How is a request sent?", SOURCES, model=model, listener=heard)
+
+    # A claim said twice is told once; then the second try, from the start.
+    assert heard.told == [Claim("It calls send [1].", 1), "restart", Claim("It sends it [1].", 1)]
+    assert answer.text == "It sends it [1]."
+
+
+def test_a_streamed_local_reply_reads_the_same_as_one_in_a_piece() -> None:
+    reply = said(claims(("It calls send.", 1)), prompt_eval_count=10, eval_count=4)
+    answer, _ = ask_ollama(in_lines(reply, size=1))
+
+    assert answer.answered
+    assert answer.text == "It calls send [1]."
+    assert (answer.input_tokens, answer.output_tokens) == (10, 4)  # from the last line
+
+
+def test_a_local_model_that_stops_mid_stream_is_cut_off_or_an_error() -> None:
+    # The connection ends before the line that says the reply is complete.
+    unfinished = said(claims(("It calls send.", 1)))
+    lines = in_lines(unfinished)["lines"][:-1]
+    answer, _ = ask_ollama({"lines": lines})
+    assert not answer.answered
+    assert "cut off" in answer.text
+
+    # An error in the middle of the stream, as Ollama writes one there.
+    broken = {"lines": [*lines[:2], {"error": "model runner has unexpectedly stopped"}]}
+    with pytest.raises(ModelError, match="unexpectedly stopped"):
+        OllamaModel("http://x", "qwen3.5:4b", post=FakeOllama(broken)).ask("s", "p", {})
+
+
+def test_claims_are_read_however_the_reply_is_cut_into_pieces() -> None:
+    reply = json.dumps(
+        {
+            "claims": [
+                {"text": 'Quotes "like [this]" and a } brace stay inside.', "source": 2},
+                {"text": "   ", "source": 1},  # says nothing: not told
+                {"text": "Last.", "source": None},
+            ],
+            "answered": True,
+        },
+        indent=2,
+    )
+    for size in (1, 3, len(reply)):
+        heard = Heard()
+        read = ClaimReader(heard)
+        for start in range(0, len(reply), size):
+            read(reply[start : start + size])
+
+        assert heard.told == [
+            Claim('Quotes "like [this]" and a } brace stay inside [2].', 2),
+            Claim("Last.", None),
+        ]

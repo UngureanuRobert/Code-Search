@@ -165,6 +165,7 @@ def device() -> None:
 # model libraries takes seconds, and `inspect` or `--help` should not pay for it.
 
 NameOption = Annotated[str, typer.Option("--repo", help="Name the repository is indexed under.")]
+_MODES = ("symbol", "keyword", "semantic", "hybrid", "rerank")
 _EXPLAIN_SOURCES = 10
 # How much of a commit `changes` prints under its subject line.
 _SHOWN_FILES = 4
@@ -221,6 +222,7 @@ def search(
     limit: Annotated[int, typer.Option(min=1, max=50)] = 10,
 ) -> None:
     """Search an indexed repository."""
+    _check_mode(mode)  # before loading the models, which takes a while
     searcher = _open_searcher(name, with_reranker=mode == "rerank")
     modes = {
         "symbol": searcher.symbol,
@@ -229,8 +231,6 @@ def search(
         "hybrid": searcher.hybrid,
         "rerank": lambda text, limit: searcher.hybrid(text, limit, rerank=True),
     }
-    if mode not in modes:
-        _fail(f"unknown mode {mode!r}; choose one of {', '.join(modes)}")
     for hit in modes[mode](query, limit):
         location = f"{hit.path}:{hit.start_line}-{hit.end_line}"
         typer.echo(f"{hit.score:8.3f}  {location:<44}  {hit.symbol or '-'}")
@@ -300,6 +300,7 @@ def ask(
     hits, followed = _open_searcher(name, with_reranker=True).sources(question, sources)
     with store.get_engine().connect() as connection:
         rows = store.fetch_chunks(connection, [hit.chunk_id for hit in hits])
+    hits = [hit for hit in hits if hit.chunk_id in rows]  # see Searcher._rerank
     numbered = number_sources(hits, [str(rows[hit.chunk_id]["text"]) for hit in hits])
 
     typer.echo(_answer(question, numbered, followed, model))
@@ -669,6 +670,7 @@ def changes(
     """
     from codesearch import store
 
+    _check_mode(mode)
     searcher = _open_history_searcher(name, with_reranker=mode == "rerank")
     modes = {
         "symbol": searcher.symbol,
@@ -677,8 +679,6 @@ def changes(
         "hybrid": searcher.hybrid,
         "rerank": lambda text, limit: searcher.hybrid(text, limit, rerank=True),
     }
-    if mode not in modes:
-        _fail(f"unknown mode {mode!r}; choose one of {', '.join(modes)}")
     hits = modes[mode](query, limit)
     if not hits:
         typer.echo("no commit found")
@@ -1075,6 +1075,11 @@ def _open_searcher(repo_name: str, with_reranker: bool) -> Searcher:
         embedder=LocalEmbedder(snapshot.embedding_model),
         reranker=LocalReranker(settings.reranker_model) if with_reranker else None,
     )
+
+
+def _check_mode(mode: str) -> None:
+    if mode not in _MODES:
+        _fail(f"unknown mode {mode!r}; choose one of {', '.join(_MODES)}")
 
 
 def _breakdown(counter: Counter[str]) -> str:

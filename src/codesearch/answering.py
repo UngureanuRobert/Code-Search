@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from codesearch.llm import ChatModel
 from codesearch.search import Followed, Hit
@@ -17,6 +19,11 @@ _MARKER = re.compile(r"(?<![\w)])\[(\d+)\]")
 _NOTHING_FOLLOWED = Followed()
 # A sentence and the punctuation that ends it.
 _ENDING = re.compile(r"(.*?)([.!?:;]*)$", re.DOTALL)
+# Where the list of claims starts in a reply that is still being written, and what
+# may come between two of its items.
+_CLAIMS = re.compile(r'"claims"\s*:\s*\[')
+_BETWEEN = frozenset(" \t\r\n,")
+_DECODER = json.JSONDecoder()
 
 
 SYSTEM_PROMPT = """\
@@ -159,6 +166,41 @@ def _called(calls: Sequence[Sequence[str]]) -> str:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """One claim of an answer, as the reader sees it, and the source it gives."""
+
+    text: str
+    """With its source marked as ``[n]``, before the full stop."""
+    source: int | None
+
+
+class ClaimListener(Protocol):
+    """Told about an answer while it is being written, a claim at a time."""
+
+    def claim(self, claim: Claim) -> None: ...
+
+    def restart(self) -> None:
+        """What was told so far does not count: the model is writing the answer again."""
+        ...
+
+
+def _claim(item: object) -> tuple[str, Claim] | None:
+    """What a claim says, and the claim as shown; None if it says nothing."""
+    said = str(item.get("text", "")).strip() if isinstance(item, dict) else ""
+    if not said:
+        return None
+    source = item.get("source") if isinstance(item, dict) else None
+    if not isinstance(source, int) or isinstance(source, bool):
+        return said, Claim(said, None)
+    shown = said
+    if f"[{source}]" not in said:
+        # Before the full stop, as a citation is written by hand.
+        body, mark = _ENDING.match(said).groups()  # type: ignore[union-attr]
+        shown = f"{body} [{source}]{mark}"
+    return said, Claim(shown, source)
+
+
 def written(claims: object) -> tuple[str, list[int]]:
     """The answer as the reader sees it, each claim followed by its source as ``[n]``.
 
@@ -168,20 +210,65 @@ def written(claims: object) -> tuple[str, list[int]]:
     parts: list[str] = []
     cited: list[int] = []
     seen: set[str] = set()
-    for claim in claims if isinstance(claims, list) else ():
-        said = str(claim.get("text", "")).strip() if isinstance(claim, dict) else ""
-        if not said or said in seen:
+    for item in claims if isinstance(claims, list) else ():
+        found = _claim(item)
+        if found is None or found[0] in seen:
             continue
+        said, claim = found
         seen.add(said)
-        source = claim.get("source")
-        if isinstance(source, int) and not isinstance(source, bool):
-            cited.append(source)
-            if f"[{source}]" not in said:
-                # Before the full stop, as a citation is written by hand.
-                body, mark = _ENDING.match(said).groups()  # type: ignore[union-attr]
-                said = f"{body} [{source}]{mark}"
-        parts.append(said)
+        if claim.source is not None:
+            cited.append(claim.source)
+        parts.append(claim.text)
     return " ".join(parts), cited
+
+
+class ClaimReader:
+    """Picks the claims out of a reply while it is written, each as soon as it is whole.
+
+    The reply is JSON that is not complete until the end, so it cannot be
+    parsed as it arrives; but each claim in its list is an object of its own,
+    and is complete long before the reply is. Shown the way `written` shows
+    them, so what the reader saw grow is what the finished answer says.
+    """
+
+    def __init__(self, listener: ClaimListener) -> None:
+        self._listener = listener
+        self._start()
+
+    def _start(self) -> None:
+        self._text = ""
+        self._next: int | None = None  # where the next claim starts, once the list is open
+        self._ended = False
+        self._seen: set[str] = set()
+
+    def __call__(self, piece: str | None) -> None:
+        if piece is None:
+            self._start()
+            self._listener.restart()
+            return
+        self._text += piece
+        if self._next is None:
+            opened = _CLAIMS.search(self._text)
+            if opened is None:
+                return
+            self._next = opened.end()
+        while not self._ended:
+            position = self._next
+            while position < len(self._text) and self._text[position] in _BETWEEN:
+                position += 1
+            if position >= len(self._text):
+                return
+            if self._text[position] == "]":
+                self._ended = True
+                return
+            try:
+                item, self._next = _DECODER.raw_decode(self._text, position)
+            except json.JSONDecodeError:
+                return  # the claim is not complete yet
+            found = _claim(item)
+            if found is not None and found[0] not in self._seen:
+                self._seen.add(found[0])
+                self._listener.claim(found[1])
 
 
 def check_citations(
@@ -207,9 +294,19 @@ def answer_question(
     *,
     model: ChatModel,
     followed: Followed = _NOTHING_FOLLOWED,
+    listener: ClaimListener | None = None,
 ) -> Answer:
-    """Ask the model to answer ``question`` from ``sources`` and validate what it cites."""
-    reply = model.ask(SYSTEM_PROMPT, build_prompt(question, sources, followed), _SCHEMA)
+    """Ask the model to answer ``question`` from ``sources`` and validate what it cites.
+
+    ``listener`` is told each claim as soon as the model has written it. What
+    it is told is not checked yet: the answer this returns is.
+    """
+    reply = model.ask(
+        SYSTEM_PROMPT,
+        build_prompt(question, sources, followed),
+        _SCHEMA,
+        ClaimReader(listener) if listener is not None else None,
+    )
     usage = (reply.input_tokens, reply.output_tokens)
     spent = model.cost(*usage)
     if reply.stopped == "refused":
