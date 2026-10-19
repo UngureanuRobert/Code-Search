@@ -43,10 +43,12 @@ _OLLAMA_MAX_CONTEXT = 32768
 # it is stopped, at a few tokens a second, so it is stopped early; what it
 # wrote is then reported as cut off, not shown as an answer.
 _OLLAMA_ANSWER_TOKENS = 800
-# The same failure is kept short where the server allows it: the answer text
-# may not run past this many characters, which is three times a usual answer.
-_OLLAMA_ANSWER_CHARACTERS = 1600
-_OLLAMA_LISTED = 20
+# The same failure is kept short where the server allows it. A text may not run
+# past this many characters: a claim is a sentence or two, and this is three
+# long ones. And a list may not run past this many items: an answer is a few
+# claims, and a function that calls more than this is not explained in one.
+_OLLAMA_ANSWER_CHARACTERS = 400
+_OLLAMA_LISTED = 6
 _SENTENCE = re.compile(r"[^.!?\n]+[.!?\n]*\s*")
 # A small model sometimes starts an answer well and then repeats one sentence
 # until it is stopped. Asked again with some chance in its choice of words it
@@ -270,10 +272,7 @@ class OllamaModel:
             return Reply(None, "cut", model, *usage)
         if not isinstance(data, dict):
             return Reply(None, "done", model, *usage)
-        tidy = {
-            key: once(value) if isinstance(value, str) else value for key, value in data.items()
-        }
-        return Reply(tidy, "done", model, *usage)
+        return Reply(tidied(data), "done", model, *usage)
 
     def _explain(self, error: urllib.error.HTTPError, said: str) -> str:
         if error.code == 404:
@@ -293,16 +292,32 @@ def _server_message(error: urllib.error.HTTPError) -> str:
 
 
 def bounded(schema: Mapping[str, Any]) -> dict[str, Any]:
-    """``schema`` with a limit on the length of each text and each list at its top level."""
-    limits = {
-        "string": {"maxLength": _OLLAMA_ANSWER_CHARACTERS},
-        "array": {"maxItems": _OLLAMA_LISTED},
-    }
-    properties = {
-        name: {**limits.get(str(described.get("type")), {}), **described}
-        for name, described in schema.get("properties", {}).items()
-    }
-    return {**schema, "properties": properties} if properties else dict(schema)
+    """``schema`` with a limit on the length of every text and every list in it."""
+    kind = schema.get("type")
+    kinds = kind if isinstance(kind, list) else [kind]
+    limited = dict(schema)
+    if "string" in kinds:
+        limited = {"maxLength": _OLLAMA_ANSWER_CHARACTERS, **limited}
+    if "array" in kinds:
+        limited = {"maxItems": _OLLAMA_LISTED, **limited}
+    if isinstance(schema.get("items"), Mapping):
+        limited["items"] = bounded(schema["items"])
+    if isinstance(schema.get("properties"), Mapping):
+        limited["properties"] = {
+            name: bounded(described) for name, described in schema["properties"].items()
+        }
+    return limited
+
+
+def tidied(value: Any) -> Any:
+    """Every text in a reply as `once` leaves it."""
+    if isinstance(value, str):
+        return once(value)
+    if isinstance(value, list):
+        return [tidied(item) for item in value]
+    if isinstance(value, dict):
+        return {key: tidied(item) for key, item in value.items()}
+    return value
 
 
 def once(text: str) -> str:

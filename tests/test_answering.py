@@ -133,10 +133,19 @@ def test_the_prompt_says_which_sources_are_what_a_function_calls() -> None:
     assert "in the order of the calls" in prompt
 
 
+def claims(*said: tuple[str, int | None], answered: bool = True) -> dict[str, Any]:
+    """What the model writes: claims, each with the source that shows it, then the verdict."""
+    return {
+        "claims": [{"text": text, "source": source} for text, source in said],
+        "answered": answered,
+    }
+
+
 def test_valid_citations_come_back_as_sources() -> None:
-    answer, client = ask({"answered": True, "answer": "It calls send [1].", "citations": [1]})
+    answer, client = ask(claims(("It calls send.", 1)))
 
     assert answer.answered
+    assert answer.text == "It calls send [1]."
     assert [source.hit.path for source in answer.citations] == ["pkg/client.py"]
     assert answer.rejected == ()
     assert (answer.input_tokens, answer.output_tokens) == (1200, 90)
@@ -146,8 +155,9 @@ def test_valid_citations_come_back_as_sources() -> None:
 
 
 def test_citations_that_match_no_source_are_rejected() -> None:
-    answer, _ = ask({"answered": True, "answer": "See [1] and [7].", "citations": [1, 7, 9]})
+    answer, _ = ask(claims(("Sending is here.", 1), ("And here.", 7), ("And here too", 9)))
 
+    assert answer.text == "Sending is here [1]. And here [7]. And here too [9]"
     assert [source.number for source in answer.citations] == [1]
     assert answer.rejected == (7, 9)
     assert answer.answered
@@ -161,19 +171,35 @@ def test_markers_in_the_text_count_even_if_the_list_omits_them() -> None:
 
 
 def test_an_answer_with_no_valid_citation_is_not_counted_as_answered() -> None:
-    answer, _ = ask({"answered": True, "answer": "Trust me.", "citations": [4]})
+    answer, _ = ask(claims(("Trust me.", 4)))
 
     assert not answer.answered
     assert answer.citations == ()
 
 
 def test_the_model_can_say_the_sources_are_not_enough() -> None:
-    answer, _ = ask(
-        {"answered": False, "answer": "The sources do not cover retries.", "citations": []}
-    )
+    answer, _ = ask(claims(("The sources do not cover retries.", None), answered=False))
 
     assert not answer.answered
-    assert "retries" in answer.text
+    assert answer.text == "The sources do not cover retries."  # nothing to cite for that
+
+
+def test_each_claim_names_its_source_and_a_claim_said_twice_is_shown_once() -> None:
+    answer, _ = ask(
+        claims(
+            ("`Client.send` sends the request.", 1),
+            ("`Client.send` sends the request.", 1),  # a model repeating itself
+            ("The guide shows how to call it [2].", 2),  # already marked: not marked again
+            ("Mind the order", 2),
+        )
+    )
+
+    assert answer.text == (
+        "`Client.send` sends the request [1]. The guide shows how to call it [2]. "
+        "Mind the order [2]"
+    )
+    assert [source.number for source in answer.citations] == [1, 2]
+    assert answer.answered
 
 
 def test_a_refusal_or_a_cut_off_response_is_reported_not_parsed() -> None:
@@ -197,9 +223,7 @@ def test_a_failure_of_the_paid_api_becomes_a_message_fit_to_show() -> None:
 
 
 def test_a_local_model_is_asked_for_the_same_json_and_costs_nothing() -> None:
-    answer, server = ask_ollama(
-        said({"answered": True, "answer": "It calls send [1].", "citations": [1]})
-    )
+    answer, server = ask_ollama(said(claims(("It calls send.", 1))))
 
     assert answer.answered
     assert [source.hit.path for source in answer.citations] == ["pkg/client.py"]
@@ -211,14 +235,18 @@ def test_a_local_model_is_asked_for_the_same_json_and_costs_nothing() -> None:
     assert server.body["messages"][1]["content"].endswith("Question: How is a request sent?")
     # The reply is held to the schema while it is generated, in one piece, without
     # the model thinking aloud first, and the same way every time.
-    assert server.body["format"]["required"] == ["answered", "answer", "citations"]
+    assert server.body["format"]["required"] == ["claims", "answered"]
+    # Written in that order: whether it answered is decided once the claims are written.
+    assert list(server.body["format"]["properties"]) == ["claims", "answered"]
+    claim = server.body["format"]["properties"]["claims"]["items"]
+    assert claim["required"] == ["text", "source"]  # no claim without its source
     assert (server.body["stream"], server.body["think"]) == (False, False)
     assert server.body["options"]["temperature"] == 0
 
 
 def test_the_context_window_is_always_set_and_holds_the_prompt_and_the_answer() -> None:
     # Left to its default, Ollama would cut the start of a long prompt: the instructions.
-    _, server = ask_ollama(said({"answered": False, "answer": "No.", "citations": []}))
+    _, server = ask_ollama(said(claims(("No.", None), answered=False)))
 
     assert server.body["options"]["num_ctx"] == 8192
     assert context_window("s" * 300, "p" * 3_000) == 8192
@@ -262,38 +290,41 @@ def test_the_prompt_names_the_calls_the_graph_found() -> None:
 
 
 def test_a_local_answer_is_kept_within_bounds_while_it_is_written() -> None:
-    _, server = ask_ollama(said({"answered": False, "answer": "No.", "citations": []}))
+    _, server = ask_ollama(said(claims(("No.", None), answered=False)))
 
     properties = server.body["format"]["properties"]
-    assert properties["answer"] == {"type": "string", "maxLength": 1600}
-    assert properties["citations"]["maxItems"] == 20
+    assert properties["claims"]["maxItems"] == 6
+    claim = properties["claims"]["items"]["properties"]
+    assert claim["text"] == {"type": "string", "maxLength": 400}
+    assert claim["source"] == {"type": ["integer", "null"]}
     assert properties["answered"] == {"type": "boolean"}
     assert bounded({"type": "object"}) == {"type": "object"}  # nothing to put a limit on
+    # A limit the schema sets itself is kept.
+    assert bounded({"type": "string", "maxLength": 20}) == {"type": "string", "maxLength": 20}
 
 
 def test_what_a_local_model_repeats_is_dropped() -> None:
-    start = "It calls `send` on the transport [1]. The transport is chosen by the URL [2]."
-    again = " The transport is chosen by the URL [2]. The transport is chosen by the URL [2]."
-    answer, _ = ask_ollama(said({"answered": True, "answer": start + again, "citations": [1, 2]}))
-    assert answer.text == start
+    start = "It calls `send` on the transport, which the URL picks."
+    again = " The URL is what picks the transport here. The URL is what picks the transport here."
+    answer, _ = ask_ollama(said(claims((start + again, 1))))
+    # The second time it says the same sentence, the rest goes; the source comes at the end.
+    assert answer.text == start + " The URL is what picks the transport here [1]."
 
     assert once("Yes. Yes. It does.") == "Yes. Yes. It does."  # too short to be a loop
     assert once("One thing [1].\n\nAnother thing [2].") == "One thing [1].\n\nAnother thing [2]."
     # A text that ran into the limit ends in the middle of a sentence: that one goes.
-    long = "A whole sentence about the client. " * 46 + "And one that is cut sho"
-    assert len(long) >= 1600
-    assert once(long[:1600]) == "A whole sentence about the client."
-    different = "".join(f"Sentence number {n} says something of its own. " for n in range(60))
-    assert once(different[:1600]).endswith("says something of its own.")
-    assert len(once(different[:1600])) > 1500
+    long = "A whole sentence about the client. " * 12 + "And one that is cut sho"
+    assert len(long) >= 400
+    assert once(long[:400]) == "A whole sentence about the client."
+    different = "".join(f"Sentence number {n} says something of its own. " for n in range(20))
+    assert once(different[:400]).endswith("says something of its own.")
+    assert len(once(different[:400])) > 350
 
 
 def test_a_local_model_that_ran_on_until_stopped_is_asked_once_more() -> None:
     # What a small model does now and then: a good start, then one sentence over and over.
     looping = said(None, done_reason="length", eval_count=800)
-    answer, server = ask_ollama(
-        looping, said({"answered": True, "answer": "It calls send [1].", "citations": [1]})
-    )
+    answer, server = ask_ollama(looping, said(claims(("It calls send.", 1))))
 
     assert answer.answered
     assert answer.text == "It calls send [1]."
@@ -306,7 +337,7 @@ def test_a_local_model_that_ran_on_until_stopped_is_asked_once_more() -> None:
     assert "cut off" in still_looping.text
     assert len(server.bodies) == 2  # once more, not for ever
 
-    _, server = ask_ollama(said({"answered": False, "answer": "No.", "citations": []}))
+    _, server = ask_ollama(said(claims(("No.", None), answered=False)))
     assert len(server.bodies) == 1  # an answer that ended by itself is not asked for again
 
 
@@ -317,9 +348,7 @@ def server_error(code: int, body: bytes) -> urllib.error.HTTPError:
 def test_the_servers_own_stop_for_a_looping_model_gets_the_second_try_too() -> None:
     # What Ollama answered for one benchmark question, every time it was asked.
     stopped = server_error(500, b'{"error":"prediction aborted, token repeat limit reached"}')
-    answer, server = ask_ollama(
-        stopped, said({"answered": True, "answer": "It calls send [1].", "citations": [1]})
-    )
+    answer, server = ask_ollama(stopped, said(claims(("It calls send.", 1))))
 
     assert answer.answered
     assert [body["options"]["seed"] for body in server.bodies] == [0, 1]
@@ -334,10 +363,10 @@ def test_the_servers_own_stop_for_a_looping_model_gets_the_second_try_too() -> N
 
 
 def test_a_local_model_that_cites_nothing_real_is_not_counted_as_answered() -> None:
-    answer, _ = ask_ollama(said({"answered": True, "answer": "See [6].", "citations": [6, "2"]}))
+    answer, _ = ask_ollama(said(claims(("See there.", 6), ("And there.", "2"))))  # type: ignore[arg-type]
 
     assert not answer.answered
-    assert answer.rejected == (6,)  # and a citation that is not a number is not one
+    assert answer.rejected == (6,)  # and a source that is not a number is not one
 
 
 def test_trouble_reaching_the_local_model_says_what_to_do() -> None:

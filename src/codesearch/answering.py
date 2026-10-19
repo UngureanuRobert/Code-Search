@@ -15,6 +15,8 @@ from codesearch.search import Followed, Hit
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _MARKER = re.compile(r"(?<![\w)])\[(\d+)\]")
 _NOTHING_FOLLOWED = Followed()
+# A sentence and the punctuation that ends it.
+_ENDING = re.compile(r"(.*?)([.!?:;]*)$", re.DOTALL)
 
 
 SYSTEM_PROMPT = """\
@@ -24,30 +26,48 @@ You are given numbered sources: chunks of the repository's code and documentatio
 with its file path and line range. They were retrieved by a search engine, so some of them \
 may be irrelevant to the question.
 
-Base the answer only on these sources. The developer will open the lines you cite to check \
-what you say, so a claim the sources do not support is worse than no answer: it sends them \
-to the wrong place. If the sources do not contain the answer, set "answered" to false and \
-say in one or two sentences what is missing; do not fill the gap from general knowledge of \
-the library or of Python.
+Base the answer only on these sources. The developer will open the source you give for \
+each claim to check it, so a claim the sources do not support is worse than no answer: it \
+sends them to the wrong place. Do not fill a gap from general knowledge of the library or \
+of Python.
 
-After each claim, put the number of the source that supports it in square brackets, like \
-[2]. List in "citations" every source number you used. Cite only sources that actually \
-support what you wrote.
+Write the answer as a list of claims, in the order a reader should read them. A claim is \
+one or two sentences, and its "source" is the number of the one source that shows it is \
+true. To use two sources, write two claims. Write nothing that no source shows. If the \
+sources do not contain the answer, write one claim that says what is missing, with \
+"source" set to null.
 
 Write for someone who knows Python but not this code base: name the function or class, say \
 what it does and how, and quote identifiers exactly as they appear in the sources. Keep it \
 as short as the question allows.
+
+Set "answered" last, once the claims are written: true if they answer the question from \
+the sources, false if they say what is missing.
 """
 
-# Structured output: the response is guaranteed to be JSON of this shape.
+# Structured output: the reply is guaranteed to be JSON of this shape, written in this
+# order. A claim cannot be written without saying which source shows it, so the reader can
+# check each one: left to mark sources in free text, a small model marked none and listed
+# all eight. "answered" comes last: asked for first, a small model decided it had no answer
+# before it had looked at the sources, and then often wrote the right one all the same.
 _SCHEMA = {
     "type": "object",
     "properties": {
+        "claims": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "source": {"type": ["integer", "null"]},
+                },
+                "required": ["text", "source"],
+                "additionalProperties": False,
+            },
+        },
         "answered": {"type": "boolean"},
-        "answer": {"type": "string"},
-        "citations": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["answered", "answer", "citations"],
+    "required": ["claims", "answered"],
     "additionalProperties": False,
 }
 
@@ -139,13 +159,38 @@ def _called(calls: Sequence[Sequence[str]]) -> str:
     )
 
 
+def written(claims: object) -> tuple[str, list[int]]:
+    """The answer as the reader sees it, each claim followed by its source as ``[n]``.
+
+    Also the sources the claims give, in order. A claim said twice, as a
+    model that repeats itself does, is shown once.
+    """
+    parts: list[str] = []
+    cited: list[int] = []
+    seen: set[str] = set()
+    for claim in claims if isinstance(claims, list) else ():
+        said = str(claim.get("text", "")).strip() if isinstance(claim, dict) else ""
+        if not said or said in seen:
+            continue
+        seen.add(said)
+        source = claim.get("source")
+        if isinstance(source, int) and not isinstance(source, bool):
+            cited.append(source)
+            if f"[{source}]" not in said:
+                # Before the full stop, as a citation is written by hand.
+                body, mark = _ENDING.match(said).groups()  # type: ignore[union-attr]
+                said = f"{body} [{source}]{mark}"
+        parts.append(said)
+    return " ".join(parts), cited
+
+
 def check_citations(
     text: str, listed: Sequence[int], sources: Sequence[Source]
 ) -> tuple[tuple[Source, ...], tuple[int, ...]]:
     """Keep the citations that point at a real source; return the others separately.
 
-    A citation is a number in the "citations" list or a ``[n]`` marker in the
-    text. The model can only cite what it was shown, so a number outside the
+    A citation is the source a claim gives or a ``[n]`` marker in the text.
+    The model can only cite what it was shown, so a number outside the
     sources is an invention and must not reach the reader as a link.
     """
     by_number = {source.number: source for source in sources}
@@ -174,8 +219,7 @@ def answer_question(
         text = "The answer was cut off before it was complete."
         return Answer(text, False, (), (), reply.model, *usage, spent)
 
-    text = str(reply.data.get("answer", ""))
-    listed = [number for number in reply.data.get("citations", ()) if isinstance(number, int)]
+    text, listed = written(reply.data.get("claims", ()))
     valid, rejected = check_citations(text, listed, sources)
     # An answer that cites nothing checkable is not an answer the reader can verify.
     answered = bool(reply.data.get("answered")) and bool(valid)

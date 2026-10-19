@@ -268,9 +268,9 @@ the answer written on the laptop itself by a model served by
 
 | | Claude Opus | qwen3.5:4b | qwen2.5-coder:3b |
 |---|---:|---:|---:|
-| Answered, citing a correct source: main set | 98.7% (74/75) | not run | 85.3% (64/75) |
-| The same, second set | 94.1% (32/34) | 91.2% (31/34) | 85.3% (29/34) |
-| Second set, when a correct source was retrieved | 100% (32/32) | 96.9% (31/32) | 90.6% (29/32) |
+| Answered, citing a correct source: second set | 94.1% (32/34) | 91.2% (31/34) | 79.4% (27/34) |
+| The same, when a correct source was retrieved | 100% (32/32) | 96.9% (31/32) | 84.4% (27/32) |
+| Main set, measured before claims (see below) | 98.7% (74/75) | not run | 85.3% (64/75) |
 | Citations that match no source | 0 | 0 | 0 |
 | An answer takes | about 6 s | about 65 s on a laptop CPU | about 45 s |
 | Size of the model | | 3.3 GB | 1.9 GB |
@@ -281,12 +281,23 @@ the answer written on the laptop itself by a model served by
   fit next to the two search models: it was measured alone, from sources kept
   by an earlier run. Where there is more memory, or a GPU, set
   `CODESEARCH_OLLAMA_MODEL=qwen3.5:4b`.
-- The 3B model, which does fit, loses three more questions than Claude on the
-  second set and ten more on the main one. In 10 of the 12 it lost although
-  a source held the answer, the model declared that it had none; in 6 of
-  those it wrote the answer and cited the right source all the same. An
-  answer the model itself marks as not one is not counted, and the page does
-  not present it as one. Neither model invented a citation.
+- An answer is a list of claims, and the model cannot write a claim without
+  the one source that shows it: the form of the reply is enforced while it is
+  generated. It used to be free text with a list of citations. Claude and the
+  4B model marked in their text which source supported what; the 3B model
+  marked nothing, and in a quarter of its answers listed all eight sources,
+  which made "cites a correct source" partly luck. Its second-set score in
+  that form was 85.3% (29/34). One source per claim gives 79.4% (27/34):
+  lower, and this time each claim can be checked. It now cites 2.3 sources an
+  answer, and never all eight. Its main-set number above and its numbers on
+  the questions about calls are from the earlier form and were not measured
+  again.
+- Of the 7 questions the 3B model loses on the second set, in 2 search found
+  no correct source (Claude loses the same two), in 3 it cited a source other
+  than the one the benchmark expects, and in 2 it wrote a correct answer but
+  marked it as none, which is not counted. It now decides that last, once the
+  claims are written; asked first, it declared "no answer" more often.
+  Neither model invented a citation.
 - A citation that checks out says where to look, not that every sentence is
   right, and this is where a 3B model differs most from Claude. One answer
   read in full (how `Response.close` ends up in `SyncByteStream.close`) had
@@ -432,6 +443,9 @@ questions from those sources
 | Answered | 100% (90/90) | 100% | 100% | 100% |
 | Names, in its text, every function it has to | 93.3% (84/90) | 100% | 100% | 80.0% |
 | Cites every one of them | 87.8% (79/90) | 92.5% | 95.0% | 76.7% |
+
+(Measured before answers were made of claims, when the model listed its
+sources apart from its text; see [Answers](#answers).)
 
 - An answer takes about 50 seconds on that laptop: 2,200 tokens to read at 57
   a second, 175 to write at 15 a second. It costs nothing and nothing leaves
