@@ -15,6 +15,7 @@
   --warn-bg: #fff1d6;
   --error: #a4262c;
   --error-bg: #fdeceb;
+  --ok: #1a7f4b;
   --stage-0: #2456c9;
   --stage-1: #1a9a8a;
   --stage-2: #c9871f;
@@ -45,6 +46,7 @@
     --warn-bg: #3a2f18;
     --error: #ff8f8a;
     --error-bg: #3a1c1c;
+    --ok: #5fd19a;
   }
 }
 
@@ -453,4 +455,150 @@ footer.muted {
 
 [hidden] {
   display: none !important;
+}
+
+/* --- managing repositories ---------------------------------------------------------- */
+
+.repository .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.danger {
+  border-color: var(--error);
+  color: var(--error);
+  font-weight: 600;
+}
+
+.confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+
+.add-repository {
+  padding: 12px;
+}
+
+.add-repository > h2 {
+  padding: 0;
+  margin-bottom: 10px;
+}
+
+.add-repository > p {
+  padding: 0;
+}
+
+.add-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.jobs {
+  margin: 12px 0 16px;
+}
+
+.job {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+
+.job.done {
+  border-left-color: var(--ok);
+}
+
+.job.failed {
+  border-left-color: var(--error);
+}
+
+.job > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.job .dismiss {
+  margin-left: auto;
+  padding: 0 4px;
+}
+
+.job progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 8px 0 4px;
+  accent-color: var(--accent);
+}
+
+.job-text {
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.job-text.error {
+  color: var(--error);
+}
+
+/* --- the search bar of the history, and what a commit links to ----------------------- */
+
+.query.large input[type="text"] {
+  padding: 12px 14px;
+  font-size: 1.1rem;
+}
+
+.mode-hint {
+  margin: 8px 0 0;
+}
+
+.pr-title {
+  margin: 0 0 8px;
+  font-size: 0.92rem;
+}
+
+.issues {
+  list-style: none;
+  margin: 0 0 10px;
+  font-size: 0.92rem;
+}
+
+.card > ul.issues {
+  padding-top: 0;
+}
+
+.issues li {
+  padding: 2px 0;
+}
+
+.badge.open {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+@media (max-width: 640px) {
+  .add-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .repository .actions {
+    margin-left: 0;
+  }
 }

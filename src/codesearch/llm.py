@@ -156,7 +156,8 @@ class ClaudeModel:
         if prices is None and listed is None:
             logger.warning(
                 "the price of %s is not known here; costs are shown at the prices of the "
-                "default model. Set CODESEARCH_ANSWER_INPUT_PRICE and CODESEARCH_ANSWER_OUTPUT_PRICE",
+                "default model. Set CODESEARCH_ANSWER_INPUT_PRICE and "
+                "CODESEARCH_ANSWER_OUTPUT_PRICE",
                 model,
             )
         self._prices = prices or listed or (CLAUDE_INPUT_PRICE, CLAUDE_OUTPUT_PRICE)

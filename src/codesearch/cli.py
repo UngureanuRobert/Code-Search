@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -19,8 +20,10 @@ from codesearch.languages import detect_language
 if TYPE_CHECKING:
     from codesearch.answering import Source
     from codesearch.evaluation import Chain, ChainResult, ChainTargets, Gathered
+    from codesearch.indexer import Progress
     from codesearch.llm import ChatModel
     from codesearch.models import LocalEmbedder
+    from codesearch.repositories import Context as RepositoryContext
     from codesearch.search import Followed, HistorySearcher, Searcher
 
 app = typer.Typer(
@@ -130,8 +133,24 @@ def serve(
     host: Annotated[str, typer.Option(help="Address to listen on.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(min=1, max=65535, help="Port to listen on.")] = 8000,
 ) -> None:
-    """Run the HTTP API."""
+    """Run the web page and the HTTP API."""
+    shown = "127.0.0.1" if host == "0.0.0.0" else host
+    typer.echo(f"Open http://{shown}:{port}")
+    if shown == "127.0.0.1" and _answers_on_ipv6(port):
+        typer.echo(
+            f"note: another program answers on localhost:{port}. "
+            "Use the address above, not localhost."
+        )
     uvicorn.run("codesearch.api:app", host=host, port=port)
+
+
+def _answers_on_ipv6(port: int) -> bool:
+    """Whether something listens on ``[::1]:port``, where browsers may send ``localhost``."""
+    try:
+        with socket.create_connection(("::1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
 
 
 @app.command()
@@ -653,6 +672,61 @@ def history(
 
 
 @app.command()
+def add(
+    url: Annotated[str, typer.Argument(help="The repository's https address.")],
+    name: Annotated[
+        str | None,
+        typer.Option("--repo", help="Name to index it under; the last part of the address."),
+    ] = None,
+) -> None:
+    """Clone a repository from its address, index its code and read its history.
+
+    What the page's "Add a repository" does, in the terminal.
+    """
+    from codesearch import repositories, store
+
+    context = _repository_context()
+    try:
+        url, name, target = repositories.prepare_add(context, url, name)
+        typer.echo(f"adding {name} from {url} into {target}")
+        typer.echo(repositories.add(context, url, name, target, _progress_printer()))
+    except (repositories.RepositoryError, GitError, store.RepositoryBusyError) as error:
+        _fail(str(error))
+
+
+@app.command()
+def update(
+    name: Annotated[str, typer.Argument(help="Name the repository is indexed under.")],
+) -> None:
+    """Fetch what is new in a repository, then bring its index and its history up to it."""
+    from codesearch import repositories, store
+
+    context = _repository_context()
+    try:
+        typer.echo(repositories.update(context, name, _progress_printer()))
+    except (repositories.RepositoryError, GitError, store.RepositoryBusyError) as error:
+        _fail(str(error))
+
+
+@app.command()
+def remove(
+    name: Annotated[str, typer.Argument(help="Name the repository is indexed under.")],
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
+) -> None:
+    """Delete a repository's index and history, and its clone if it is under the repositories."""
+    from codesearch import repositories, store
+
+    context = _repository_context()
+    try:
+        repositories.known(context, name)
+        if not yes:
+            typer.confirm(f"Remove {name}? Its index and history are deleted.", abort=True)
+        typer.echo(repositories.remove(context, name, _progress_printer()))
+    except (repositories.RepositoryError, GitError, store.RepositoryBusyError) as error:
+        _fail(str(error))
+
+
+@app.command()
 def changes(
     query: Annotated[
         str, typer.Argument(help="A question about a change, or the name of a definition or file.")
@@ -1097,6 +1171,43 @@ def _load_embedder(model: str) -> LocalEmbedder:
         _fail(str(error))
     typer.echo(f"the model runs on: {embedder.device}")
     return embedder
+
+
+def _repository_context() -> RepositoryContext:
+    """What adding, updating and removing work with; the model is loaded once it is needed."""
+    from functools import cache
+
+    from qdrant_client import QdrantClient
+
+    from codesearch import store
+    from codesearch.config import get_settings
+    from codesearch.repositories import Context
+
+    settings = get_settings()
+
+    @cache
+    def embedder() -> LocalEmbedder:
+        return _load_embedder(settings.embedding_model)
+
+    return Context(settings, store.get_engine(), QdrantClient(url=settings.qdrant_url), embedder)
+
+
+def _progress_printer() -> Progress:
+    """Prints each stage of a long job, and how far along it is every few seconds."""
+    shown: str | None = None
+    shown_at = 0.0
+
+    def show(stage: str, done: int, total: int | None) -> None:
+        nonlocal shown, shown_at
+        now = time.monotonic()
+        finished = total is not None and done >= total
+        if stage == shown and now - shown_at < 3 and not finished:
+            return
+        shown, shown_at = stage, now
+        amount = f" {done:,}/{total:,}" if total else (f" {done:,}" if done else "")
+        typer.echo(f"  {stage}{amount}")
+
+    return show
 
 
 def _answer_model() -> ChatModel:

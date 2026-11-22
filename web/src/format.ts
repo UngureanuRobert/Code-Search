@@ -1,7 +1,7 @@
 // Small pure functions the components share. They hold no state and touch no
 // DOM, which is what makes them easy to test.
 
-import type { Mode, StageTime } from "./api";
+import type { Job, Mode, StageTime } from "./api";
 
 /**
  * What to say while a search runs. Searching by name or by keywords uses no
@@ -111,4 +111,61 @@ export function groupBy<T, K>(items: readonly T[], key: (item: T) => K): Array<[
     else groups.set(key(item), [item]);
   }
   return [...groups.entries()];
+}
+
+/**
+ * A model's name as people write it: `qwen2.5-coder:3b` is Qwen2.5-Coder 3B,
+ * `claude-opus-5-5` is Claude Opus 5.5. A name in no known form stays as it is.
+ */
+export function modelLabel(name: string): string {
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?$/i.exec(name);
+  if (claude) {
+    const [, family = "", major = "", minor] = claude;
+    const version = minor === undefined ? major : `${major}.${minor}`;
+    return `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${version}`;
+  }
+  const local = /^([a-z][\w.]*(?:-[\w.]+)*)(?::(\d+(?:\.\d+)?)b)?$/i.exec(name);
+  if (local) {
+    const [, base = "", size] = local;
+    const words = base.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1));
+    return size === undefined ? words.join("-") : `${words.join("-")} ${size}B`;
+  }
+  return name;
+}
+
+export function isActive(job: Job): boolean {
+  return job.state === "queued" || job.state === "running";
+}
+
+const JOB_TITLES: Record<Job["kind"], string> = {
+  add: "Adding",
+  update: "Updating",
+  history: "Reading the history of",
+  remove: "Removing",
+};
+
+/** What a job does, in a few words: "Adding flask". */
+export function jobTitle(job: Job): string {
+  return `${JOB_TITLES[job.kind]} ${job.repo}`;
+}
+
+/** How far along the current stage is, between 0 and 100; null when its size is not known. */
+export function jobPercent(job: Job): number | null {
+  if (job.total === null || job.total <= 0) return null;
+  return Math.min(100, Math.round((100 * job.done) / job.total));
+}
+
+/** The stage and how far along it is: "embedding code · 1,200 of 5,000". */
+export function jobStage(job: Job): string {
+  if (job.state === "queued") return "waiting for the job before it to finish";
+  if (!job.stage) return "starting";
+  if (job.total !== null && job.total > 0) {
+    return `${job.stage} · ${job.done.toLocaleString("en-US")} of ${job.total.toLocaleString("en-US")}`;
+  }
+  return job.done > 0 ? `${job.stage} · ${job.done.toLocaleString("en-US")}` : job.stage;
+}
+
+/** Whether a query reads as a sentence rather than as a name: it has a space in it. */
+export function looksLikeASentence(query: string): boolean {
+  return /\s/.test(query.trim());
 }

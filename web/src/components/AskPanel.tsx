@@ -1,17 +1,12 @@
 import { useState } from "react";
 
 import { api, type AskResponse, type Claim, type Info, type Source, type StageTime } from "../api";
-import { addStage, formatCost, splitAnswer } from "../format";
+import { addStage, formatCost, modelLabel, splitAnswer } from "../format";
 import { useRequest } from "../useRequest";
 import { CodeCard } from "./CodeBlock";
 import { QueryForm } from "./QueryForm";
 import { Status } from "./Status";
 import { Timings } from "./Timings";
-
-const EXAMPLES = [
-  "How does the client decide which transport handles a request?",
-  "What happens when a response has an error status?",
-];
 
 /** What has been told of an answer that is still coming together. */
 interface Progress {
@@ -118,7 +113,7 @@ function Answer({ data }: { data: AskResponse }) {
 }
 
 /** Ask a question; a language model answers from the search results and cites them. */
-export function AskPanel({ repo, info }: { repo: string; info: Info }) {
+export function AskPanel({ repo, info, examples }: { repo: string; info: Info; examples: string[] }) {
   const [question, setQuestion] = useState("");
   const [state, run] = useRequest<AskResponse>();
   const [progress, setProgress] = useState<Progress>(NOTHING_YET);
@@ -153,25 +148,24 @@ export function AskPanel({ repo, info }: { repo: string; info: Info }) {
         </p>
       ) : info.answer_local ? (
         <p className="notice">
-          Answers are written by <code>{info.answer_model}</code>, running on the server itself:
-          free, and nothing leaves the machine. Without a GPU an answer takes a few minutes.
+          Answers by <strong>{modelLabel(info.answer_model)}</strong>, running locally: free and
+          private.
         </p>
       ) : (
         <p className="notice cost">
-          Each question calls <code>{info.answer_model}</code> through the paid Anthropic API:
-          about {price} per question, billed to the key in the server's <code>.env</code>. The
-          key never reaches this page.
+          Answers by <strong>{modelLabel(info.answer_model)}</strong> through the paid Anthropic
+          API: about {price} per question.
         </p>
       )}
       <QueryForm
         label="A question about the code"
-        placeholder="How does the client decide which transport handles a request?"
+        placeholder="How does this project handle errors?"
         value={question}
         onChange={setQuestion}
         submitText={info.answer_local ? "Ask (free)" : `Ask (about ${price})`}
         busy={state.status === "loading"}
         disabled={!info.can_answer}
-        examples={EXAMPLES}
+        examples={examples}
         onSubmit={ask}
       />
       <Status

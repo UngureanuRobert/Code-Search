@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import pytest
 from typer.testing import CliRunner
 
+from codesearch import cli
 from codesearch.cli import app
 from conftest import RepoBuilder
 
@@ -83,3 +85,34 @@ def test_stats_summarizes_a_commit(repo: RepoBuilder) -> None:
     assert "files    3 analyzed, 0 without a grammar, 1 with syntax errors" in result.output
     assert "class 1" in result.output
     assert "method 1" in result.output
+
+
+def test_add_refuses_an_address_that_is_not_https_before_doing_anything() -> None:
+    result = runner.invoke(app, ["add", "git@github.com:acme/demo.git"])
+
+    assert result.exit_code == 1
+    assert "Only https addresses can be added" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_the_commands_that_manage_repositories_are_listed() -> None:
+    result = runner.invoke(app, ["--help"])
+
+    for command in ("add", "update", "remove"):
+        assert command in result.output
+
+
+def test_serve_says_where_to_open_it_and_warns_when_localhost_is_someone_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "_answers_on_ipv6", lambda port: True)
+
+    taken = runner.invoke(app, ["serve", "--port", "8123"])
+    monkeypatch.setattr(cli, "_answers_on_ipv6", lambda port: False)
+    free = runner.invoke(app, ["serve", "--port", "8123"])
+
+    assert "Open http://127.0.0.1:8123" in taken.output
+    assert "another program answers on localhost:8123" in taken.output
+    assert "Open http://127.0.0.1:8123" in free.output
+    assert "another program" not in free.output

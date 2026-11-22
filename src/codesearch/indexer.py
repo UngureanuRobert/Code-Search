@@ -44,6 +44,15 @@ from codesearch.models import Embedder
 DENSE = "dense"
 SPARSE = "bm25"
 
+# Told how a long job is coming along: the stage it is in, how much of it is done
+# and how much there is in all (None when that is not known beforehand).
+Progress = Callable[[str, int, int | None], None]
+
+
+def _quiet(stage: str, done: int, total: int | None) -> None:
+    return None
+
+
 _MAX_FILE_BYTES = 1_000_000
 _BATCH = 32
 # A point's id is derived from where its chunk is, so indexing the same content
@@ -145,6 +154,7 @@ def index_repository(
     echo: Callable[[str], None] = lambda message: None,
     full: bool = False,
     wait_for_lock: bool = False,
+    progress: Progress = _quiet,
 ) -> IndexReport:
     """Bring the index of ``repo_name`` to ``rev``.
 
@@ -154,9 +164,12 @@ def index_repository(
 
     One process at a time does this for a repository. A second one waits if
     ``wait_for_lock`` is set and otherwise fails with `RepositoryBusyError`.
+    ``progress`` is told each stage as it advances.
     """
     with store.repo_lock(engine, f"index:{repo_name}", wait=wait_for_lock):
-        return _index(repo_path, rev, repo_name, embedder, engine, qdrant, collection, echo, full)
+        return _index(
+            repo_path, rev, repo_name, embedder, engine, qdrant, collection, echo, full, progress
+        )
 
 
 def _index(
@@ -169,6 +182,7 @@ def _index(
     collection: str,
     echo: Callable[[str], None],
     full: bool,
+    progress: Progress,
 ) -> IndexReport:
     # PostgreSQL and Qdrant cannot be written in one transaction, so the steps
     # are ordered such that stopping after any of them leaves a state the next
@@ -210,10 +224,12 @@ def _index(
 
     analyzed: list[tuple[TreeEntry, FileAnalysis]] = []
     with git.blobs() as blobs:
-        for path in changed:
+        for done, path in enumerate(changed):
+            progress("reading files", done, len(changed))
             source = blobs.read(entries[path].blob_sha)
             if b"\0" not in source:  # skip binary content behind a text-looking name
                 analyzed.append((entries[path], analyze(source, detect_language(path))))
+    progress("reading files", len(changed), len(changed))
     echo(f"{len(changed)} files to process, {len(removed)} to remove, at {commit[:12]}")
 
     ensure_collection(qdrant, collection, embedder.dimension)
@@ -222,7 +238,12 @@ def _index(
 
     with engine.begin() as connection:  # 1
         snapshot_id = store.begin_update(
-            connection, repo_name, commit, embedder.name, ANALYZER_VERSION
+            connection,
+            repo_name,
+            commit,
+            embedder.name,
+            ANALYZER_VERSION,
+            source=str(Path(repo_path).resolve()),
         )
         store.mark_pending(connection, snapshot_id, stale)
 
@@ -245,7 +266,9 @@ def _index(
         edges = _edge_rows(snapshot_id, store.load_graph_inputs(connection, snapshot_id))
         store.replace_edges(connection, snapshot_id, edges)
 
-    embedded = _upsert_points(rows, snapshot_id, embedder, engine, qdrant, collection, echo)  # 4
+    embedded = _upsert_points(  # 4
+        rows, snapshot_id, embedder, engine, qdrant, collection, echo, progress
+    )
 
     with engine.begin() as connection:  # 5
         store.finish_update(connection, snapshot_id, commit)
@@ -373,6 +396,7 @@ def _upsert_points(
     qdrant: QdrantClient,
     collection: str,
     echo: Callable[[str], None],
+    progress: Progress = _quiet,
 ) -> int:
     """Write the search points of the new chunks; returns how many had to be embedded."""
     chunks, texts = rows.tables["chunks"], rows.texts
@@ -384,6 +408,7 @@ def _upsert_points(
     missing = list(dict.fromkeys(key for key in hashes if key not in known))
     text_by_hash = dict(zip(hashes, texts, strict=True))
     for start in range(0, len(missing), _BATCH):
+        progress("embedding code", start, len(missing))
         batch = missing[start : start + _BATCH]
         fresh = dict(
             zip(batch, embedder.embed_documents([text_by_hash[key] for key in batch]), strict=True)
@@ -393,6 +418,7 @@ def _upsert_points(
         echo(f"embedded {min(start + _BATCH, len(missing))}/{len(missing)} new chunks")
 
     for start in range(0, len(chunks), _BATCH):
+        progress("writing the search index", start, len(chunks))
         # Read back a batch at a time. Held all at once, the vectors of a
         # repository of a few thousand files take gigabytes of memory.
         with engine.connect() as connection:

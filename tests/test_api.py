@@ -16,6 +16,13 @@ from codesearch import api
 from codesearch.answering import Claim
 from codesearch.api import create_app
 from codesearch.config import PROJECT_DIR, Settings
+from codesearch.repositories import (
+    InvalidRepositoryError,
+    Job,
+    JobConflictError,
+    NotIndexedError,
+    RepositoryExistsError,
+)
 from codesearch.service import (
     AnswerError,
     AnswerResult,
@@ -23,7 +30,9 @@ from codesearch.service import (
     ChangeResult,
     CodeResult,
     DependentView,
+    Examples,
     ImpactResult,
+    IssueView,
     Mode,
     NotConfiguredError,
     Repository,
@@ -227,8 +236,70 @@ class FakeBackend:
             pr_url="https://github.com/acme/demo/pull/12",
             files=(("pkg/a.py", ("f",)), ("README.md", ())),
             score=0.7,
+            pr_title="Fix f when it is given nothing",
+            issues=(
+                IssueView(
+                    9, "f fails on None", "https://github.com/acme/demo/issues/9", "closed", False
+                ),
+            ),
+            url="https://github.com/acme/demo/commit/" + "b" * 40,
         )
         return [commit], timed("symbol search")
+
+    def _job(self, kind: Any, repo: str) -> Job:
+        return Job(id=f"{kind}-1", kind=kind, repo=repo, created=1_700_000_000.0)
+
+    def add_repository(self, url: str, name: str | None = None) -> Job:
+        self.calls.append(("add", url, name))
+        if not url.startswith("https://"):
+            raise InvalidRepositoryError("Only https addresses can be added.")
+        if name == "httpx":
+            raise RepositoryExistsError("A repository named httpx is indexed already.")
+        return self._job("add", name or url.rsplit("/", 1)[-1])
+
+    def update_repository(self, repo: str) -> Job:
+        self.calls.append(("update", repo))
+        if repo == "missing":
+            raise NotIndexedError("missing is not indexed.")
+        if repo == "busy":
+            raise JobConflictError("busy is busy: removing it is under way.")
+        return self._job("update", repo)
+
+    def read_history(self, repo: str) -> Job:
+        self.calls.append(("history", repo))
+        return self._job("history", repo)
+
+    def remove_repository(self, repo: str) -> Job:
+        self.calls.append(("remove", repo))
+        return self._job("remove", repo)
+
+    def jobs(self) -> list[Job]:
+        running = Job(
+            id="add-2",
+            kind="add",
+            repo="flask",
+            state="running",
+            stage="embedding code",
+            done=64,
+            total=900,
+            created=1_700_000_000.0,
+            started=1_700_000_001.0,
+        )
+        failed = Job(
+            id="add-1",
+            kind="add",
+            repo="nope",
+            state="failed",
+            message="Could not clone https://github.com/acme/nope: repository not found",
+            created=1_699_999_000.0,
+            started=1_699_999_001.0,
+            finished=1_699_999_002.0,
+        )
+        return [running, failed]
+
+    def examples(self, repo: str) -> Examples:
+        self.calls.append(("examples", repo))
+        return Examples(("Client",), ("What does Client.send do, step by step?",), ("Client",), ())
 
 
 @pytest.fixture
@@ -247,7 +318,14 @@ def test_info_lists_what_is_indexed_and_whether_questions_can_be_answered(
     body = client.get("/api/info").json()
 
     assert body["repositories"] == [
-        {"name": "httpx", "commit": "a" * 40, "files": 89, "chunks": 1512, "commits": 1499}
+        {
+            "name": "httpx",
+            "commit": "a" * 40,
+            "files": 89,
+            "chunks": 1512,
+            "commits": 1499,
+            "interrupted": False,
+        }
     ]
     assert body["can_answer"] is True
     assert body["answer_model"] == "claude-test"
@@ -546,6 +624,17 @@ def test_changes_lists_commits_with_what_each_one_changed(
             "subject": "Fix f (#12)",
             "pr_number": 12,
             "pr_url": "https://github.com/acme/demo/pull/12",
+            "pr_title": "Fix f when it is given nothing",
+            "issues": [
+                {
+                    "number": 9,
+                    "title": "f fails on None",
+                    "url": "https://github.com/acme/demo/issues/9",
+                    "state": "closed",
+                    "is_pull_request": False,
+                }
+            ],
+            "url": "https://github.com/acme/demo/commit/" + "b" * 40,
             "files": [
                 {"path": "pkg/a.py", "definitions": ["f"]},
                 {"path": "README.md", "definitions": []},
@@ -554,6 +643,104 @@ def test_changes_lists_commits_with_what_each_one_changed(
         }
     ]
     assert [entry["stage"] for entry in body["timings"]] == ["symbol search"]
+
+
+def test_adding_a_repository_answers_at_once_with_the_job(
+    client: TestClient, backend: FakeBackend
+) -> None:
+    response = client.post(
+        "/api/repositories", json={"url": " https://github.com/pallets/flask ", "name": ""}
+    )
+
+    assert response.status_code == 202
+    assert backend.calls == [("add", "https://github.com/pallets/flask", None)]
+    assert response.json() == {
+        "id": "add-1",
+        "kind": "add",
+        "repo": "flask",
+        "state": "queued",
+        "stage": None,
+        "done": 0,
+        "total": None,
+        "message": None,
+        "created_at": "2023-11-14T22:13:20Z",
+        "started_at": None,
+        "finished_at": None,
+    }
+
+
+def test_a_repository_that_cannot_be_added_says_why(client: TestClient) -> None:
+    wrong = client.post("/api/repositories", json={"url": "git@github.com:acme/demo.git"})
+    taken = client.post(
+        "/api/repositories", json={"url": "https://github.com/acme/httpx", "name": "httpx"}
+    )
+    empty = client.post("/api/repositories", json={"url": "  "})
+
+    assert (wrong.status_code, wrong.json()) == (
+        400,
+        {"detail": "Only https addresses can be added."},
+    )
+    assert (taken.status_code, taken.json()) == (
+        409,
+        {"detail": "A repository named httpx is indexed already."},
+    )
+    assert empty.status_code == 422
+
+
+def test_a_repository_is_updated_read_and_removed_through_jobs(
+    client: TestClient, backend: FakeBackend
+) -> None:
+    updated = client.post("/api/repositories/httpx/update")
+    read = client.post("/api/repositories/httpx/history")
+    removed = client.delete("/api/repositories/httpx")
+
+    assert [r.status_code for r in (updated, read, removed)] == [202, 202, 202]
+    assert [r.json()["kind"] for r in (updated, read, removed)] == ["update", "history", "remove"]
+    assert backend.calls == [("update", "httpx"), ("history", "httpx"), ("remove", "httpx")]
+
+
+def test_a_job_on_a_repository_that_is_not_there_or_busy_is_refused(client: TestClient) -> None:
+    missing = client.post("/api/repositories/missing/update")
+    busy = client.post("/api/repositories/busy/update")
+
+    assert (missing.status_code, missing.json()["detail"]) == (404, "missing is not indexed.")
+    assert (busy.status_code, busy.json()["detail"]) == (
+        409,
+        "busy is busy: removing it is under way.",
+    )
+
+
+def test_a_name_in_the_address_must_be_a_plain_name(
+    client: TestClient, backend: FakeBackend
+) -> None:
+    for name in ("..", ".hidden", "a b", "x" * 101):
+        assert client.post(f"/api/repositories/{name}/update").status_code in (404, 405, 422)
+    assert client.delete("/api/repositories/-rf").status_code == 422
+    assert backend.calls == []
+
+
+def test_jobs_tell_how_far_along_they_are_and_why_one_failed(client: TestClient) -> None:
+    jobs = client.get("/api/jobs").json()["jobs"]
+
+    assert [(job["repo"], job["state"]) for job in jobs] == [
+        ("flask", "running"),
+        ("nope", "failed"),
+    ]
+    assert (jobs[0]["stage"], jobs[0]["done"], jobs[0]["total"]) == ("embedding code", 64, 900)
+    assert jobs[0]["started_at"] == "2023-11-14T22:13:21Z"
+    assert jobs[1]["message"].startswith("Could not clone")
+
+
+def test_examples_are_made_for_each_repository(client: TestClient, backend: FakeBackend) -> None:
+    body = client.get("/api/repositories/httpx/examples").json()
+
+    assert body == {
+        "search": ["Client"],
+        "ask": ["What does Client.send do, step by step?"],
+        "impact": ["Client"],
+        "history": [],
+    }
+    assert backend.calls == [("examples", "httpx")]
 
 
 def test_the_built_page_is_served_next_to_the_api(

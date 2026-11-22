@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,6 +28,7 @@ from codesearch.llm import ModelError
 from codesearch.search import Followed
 from codesearch.service import (
     AnswerError,
+    IssueView,
     NotConfiguredError,
     Service,
     SourceView,
@@ -413,6 +415,57 @@ def test_changes_by_name_and_by_words(world: World) -> None:
 
     with pytest.raises(UnknownRepositoryError, match="no history is stored"):
         world.service.changes("no-such-repository", "zebra")
+
+
+def test_a_change_comes_with_its_pull_request_the_issues_it_names_and_its_link(
+    world: World, repo: RepoBuilder
+) -> None:
+    first, second = world.commits
+    repo.git("remote", "add", "origin", "https://github.com/acme/shop.git")
+    rows = [
+        {
+            "number": number,
+            "is_pull_request": number == 7,
+            "title": title,
+            "body": "",
+            "state": "closed",
+            "created_at": datetime(2024, 1, 1, tzinfo=UTC),
+            "updated_at": datetime(2024, 1, 2, tzinfo=UTC),
+            "closed_at": None,
+            "url": f"https://github.com/acme/shop/issues/{number}",
+        }
+        for number, title in ((7, "Charge a fee for zebras"), (3, "Zebras ride for free"))
+    ]
+    with world.service._engine.begin() as connection:
+        store.upsert_issues(connection, world.name, rows)
+        store.replace_commit_issues(
+            connection, world.name, [{"sha": second, "number": 7}, {"sha": second, "number": 3}]
+        )
+
+    found, _ = world.service.changes(world.name, "Shop.pay", mode="symbol")
+
+    newest, oldest = found
+    assert newest.pr_title == "Charge a fee for zebras"
+    assert newest.issues == (
+        IssueView(
+            3, "Zebras ride for free", "https://github.com/acme/shop/issues/3", "closed", False
+        ),
+    )
+    assert newest.url == f"https://github.com/acme/shop/commit/{second}"
+    assert (oldest.pr_title, oldest.issues) == (None, ())
+    assert oldest.url == f"https://github.com/acme/shop/commit/{first}"
+
+
+def test_examples_are_made_from_the_repository_s_own_names_and_history(world: World) -> None:
+    found = world.service.examples(world.name)
+
+    assert found.impact[0] == "price"
+    assert found.search[0] == "price"
+    assert found.ask[0] == "How does nightly_report end up calling price?"
+    assert "What is price for, and where is it used?" in found.ask
+    assert found.history == ("Shop.pay", "shop.py", "Why was Shop.pay changed?")
+    with pytest.raises(UnknownRepositoryError):
+        world.service.examples("no-such-repository")
 
 
 def test_the_real_service_answers_through_the_http_api(world: World) -> None:

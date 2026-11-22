@@ -31,6 +31,8 @@ class Snapshot:
     """The commit an update that has not finished is moving the index to."""
     analyzer: int = 0
     """The version of the analyzer that wrote what is stored for its files."""
+    source: str | None = None
+    """The local clone the index was read from; None for one indexed before that was kept."""
 
 
 @lru_cache
@@ -59,8 +61,8 @@ def find_snapshot(connection: Connection, repo: str) -> Snapshot | None:
     """The most recently indexed snapshot of ``repo``."""
     row = connection.execute(
         text(
-            "SELECT id, repo, commit_sha, embedding_model, updating_to, analyzer FROM snapshots "
-            "WHERE repo = :repo ORDER BY created_at DESC, id DESC LIMIT 1"
+            "SELECT id, repo, commit_sha, embedding_model, updating_to, analyzer, source_path "
+            "FROM snapshots WHERE repo = :repo ORDER BY created_at DESC, id DESC LIMIT 1"
         ),
         {"repo": repo},
     ).first()
@@ -96,23 +98,37 @@ def repo_lock(engine: Engine, name: str, wait: bool = False) -> Iterator[None]:
 
 
 def begin_update(
-    connection: Connection, repo: str, commit_sha: str, model: str, analyzer: int
+    connection: Connection,
+    repo: str,
+    commit_sha: str,
+    model: str,
+    analyzer: int,
+    source: str | None = None,
 ) -> int:
     """Record that the index of ``repo`` is being moved to ``commit_sha``.
 
     The index is created on first use. The commit it is *at* stays as it was
     until `finish_update`: an update that dies half way must not look done.
+    ``source`` is the clone it is read from, kept for updates made later.
     """
     return int(
         connection.execute(
             text(
-                "INSERT INTO snapshots (repo, commit_sha, embedding_model, updating_to, analyzer) "
-                "VALUES (:repo, :commit, :model, :commit, :analyzer) "
+                "INSERT INTO snapshots "
+                "(repo, commit_sha, embedding_model, updating_to, analyzer, source_path) "
+                "VALUES (:repo, :commit, :model, :commit, :analyzer, :source) "
                 "ON CONFLICT (repo) DO UPDATE SET updating_to = EXCLUDED.updating_to, "
-                "embedding_model = EXCLUDED.embedding_model, analyzer = EXCLUDED.analyzer "
+                "embedding_model = EXCLUDED.embedding_model, analyzer = EXCLUDED.analyzer, "
+                "source_path = coalesce(EXCLUDED.source_path, snapshots.source_path) "
                 "RETURNING id"
             ),
-            {"repo": repo, "commit": commit_sha, "model": model, "analyzer": analyzer},
+            {
+                "repo": repo,
+                "commit": commit_sha,
+                "model": model,
+                "analyzer": analyzer,
+                "source": source,
+            },
         ).scalar_one()
     )
 
@@ -735,9 +751,149 @@ def list_repositories(connection: Connection) -> list[Row]:
             SELECT s.repo AS name, s.commit_sha AS "commit",
                    (SELECT count(*) FROM files f WHERE f.snapshot_id = s.id) AS files,
                    (SELECT count(*) FROM chunks c WHERE c.snapshot_id = s.id) AS chunks,
-                   (SELECT count(*) FROM commits k WHERE k.repo = s.repo) AS commits
+                   (SELECT count(*) FROM commits k WHERE k.repo = s.repo) AS commits,
+                   s.source_path AS source,
+                   s.updating_to IS NOT NULL AS interrupted
             FROM snapshots s ORDER BY s.repo
             """
         )
     )
     return [row._asdict() for row in result]
+
+
+def issues_of_commits(
+    connection: Connection, repo: str, shas: Sequence[str]
+) -> dict[str, list[Row]]:
+    """Per commit, the issues and pull requests it refers to, its own pull request included."""
+    if not shas:
+        return {}
+    result = connection.execute(
+        text(
+            "SELECT l.sha, i.number, i.title, i.url, i.state, i.is_pull_request "
+            "FROM commit_issues l JOIN issues i ON i.repo = l.repo AND i.number = l.number "
+            "WHERE l.repo = :repo AND l.sha = ANY(:shas) ORDER BY l.sha, i.number"
+        ),
+        {"repo": repo, "shas": list(shas)},
+    )
+    found: dict[str, list[Row]] = {}
+    for row in result:
+        found.setdefault(row.sha, []).append(row._asdict())
+    return found
+
+
+def delete_repository(connection: Connection, repo: str) -> None:
+    """Forget everything stored for ``repo``: its index, its graph and its history.
+
+    The cache of embeddings stays: it is keyed by content, not by repository,
+    and another repository, or the same one added again, reuses it.
+    """
+    for statement in (
+        "DELETE FROM snapshots WHERE repo = :repo",  # files, chunks, symbols, graph: by cascade
+        "DELETE FROM commits WHERE repo = :repo",  # what they changed and their links: by cascade
+        "DELETE FROM issues WHERE repo = :repo",
+        "DELETE FROM histories WHERE repo = :repo",
+    ):
+        connection.execute(text(statement), {"repo": repo})
+
+
+# --- Examples a page can offer, worked out from what is stored -------------------------
+
+_NOT_PRIVATE = "left(regexp_replace({0}, '^.*\\.', ''), 1) <> '_'"
+
+
+def most_used_definitions(connection: Connection, snapshot_id: int, limit: int) -> list[str]:
+    """The public definitions outside the tests that the most code depends on, most used first."""
+    result = connection.execute(
+        text(
+            f"""
+            SELECT e.target_qualname AS qualname FROM edges e
+            WHERE e.snapshot_id = :snapshot AND e.confidence <> 'name'
+              AND NOT {is_test_path_sql("e.target_path")}
+              AND {_NOT_PRIVATE.format("e.target_qualname")}
+              AND e.target_qualname <> '<module>'
+            GROUP BY e.target_path, e.target_qualname
+            ORDER BY count(*) DESC, e.target_qualname LIMIT :limit
+            """
+        ),
+        {"snapshot": snapshot_id, "limit": limit},
+    )
+    return [row.qualname for row in result]
+
+
+def call_chain_example(connection: Connection, snapshot_id: int) -> tuple[str, str] | None:
+    """Two public functions in different files where the first reaches the second through a third.
+
+    A question about how one ends up calling the other can only be answered
+    by following the calls, which is what the example is meant to show.
+    """
+    row = connection.execute(
+        text(
+            f"""
+            SELECT a.source_qualname AS start, b.target_qualname AS stop FROM edges a
+            JOIN edges b ON b.snapshot_id = a.snapshot_id
+             AND b.source_path = a.target_path AND b.source_qualname = a.target_qualname
+            WHERE a.snapshot_id = :snapshot AND a.kind = 'call' AND b.kind = 'call'
+              AND a.confidence <> 'name' AND b.confidence <> 'name'
+              AND a.source_path <> b.target_path
+              AND NOT {is_test_path_sql("a.source_path")}
+              AND NOT {is_test_path_sql("b.target_path")}
+              AND {_NOT_PRIVATE.format("a.source_qualname")}
+              AND {_NOT_PRIVATE.format("b.target_qualname")}
+              AND a.source_qualname <> '<module>'
+              AND b.target_qualname <> a.source_qualname
+            ORDER BY length(a.source_qualname) + length(b.target_qualname),
+                     a.source_qualname, b.target_qualname
+            LIMIT 1
+            """
+        ),
+        {"snapshot": snapshot_id},
+    ).first()
+    return (row.start, row.stop) if row else None
+
+
+def caller_example(connection: Connection, snapshot_id: int) -> str | None:
+    """A public function outside the tests that calls two to five others, at least one elsewhere."""
+    row = connection.execute(
+        text(
+            f"""
+            SELECT e.source_qualname AS qualname FROM edges e
+            WHERE e.snapshot_id = :snapshot AND e.kind = 'call' AND e.confidence <> 'name'
+              AND NOT {is_test_path_sql("e.source_path")}
+              AND {_NOT_PRIVATE.format("e.source_qualname")}
+              AND e.source_qualname <> '<module>'
+            GROUP BY e.source_path, e.source_qualname
+            HAVING count(DISTINCT (e.target_path, e.target_qualname)) BETWEEN 2 AND 5
+               AND bool_or(e.target_path <> e.source_path)
+            ORDER BY count(*) DESC, e.source_qualname LIMIT 1
+            """
+        ),
+        {"snapshot": snapshot_id},
+    ).first()
+    return row.qualname if row else None
+
+
+def most_changed(connection: Connection, repo: str) -> tuple[str | None, str | None]:
+    """The public definition and the file outside the tests that the most commits changed."""
+    definition = connection.execute(
+        text(
+            f"""
+            SELECT x.qualname FROM commit_changes x
+            WHERE x.repo = :repo AND x.qualname IS NOT NULL
+              AND NOT {is_test_path_sql("x.path")} AND {_NOT_PRIVATE.format("x.qualname")}
+            GROUP BY x.path, x.qualname ORDER BY count(*) DESC, x.qualname LIMIT 1
+            """
+        ),
+        {"repo": repo},
+    ).scalar_one_or_none()
+    path = connection.execute(
+        text(
+            f"""
+            SELECT x.path FROM commit_changes x
+            WHERE x.repo = :repo AND x.qualname IS NULL AND NOT {is_test_path_sql("x.path")}
+              AND x.path LIKE '%.py'
+            GROUP BY x.path ORDER BY count(*) DESC, x.path LIMIT 1
+            """
+        ),
+        {"repo": repo},
+    ).scalar_one_or_none()
+    return definition, path

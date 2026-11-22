@@ -8,6 +8,7 @@ with a stand-in and this module against the real services.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -18,7 +19,7 @@ from typing import Literal, Protocol
 from qdrant_client import QdrantClient
 from sqlalchemy import Engine
 
-from codesearch import llm, store
+from codesearch import github, llm, repositories, store
 from codesearch.answering import (
     Answer,
     ClaimListener,
@@ -27,6 +28,7 @@ from codesearch.answering import (
     number_sources,
 )
 from codesearch.config import Settings
+from codesearch.gitrepo import GitError, GitRepo
 from codesearch.graph import Edge, dependents
 from codesearch.models import (
     Embedder,
@@ -36,6 +38,7 @@ from codesearch.models import (
     LocalReranker,
     Reranker,
 )
+from codesearch.repositories import Clone, Job, Jobs, git_clone
 from codesearch.search import CommitHit, Followed, HistorySearcher, Hit, Searcher
 from codesearch.timing import Stages
 
@@ -77,7 +80,11 @@ class Repository:
     files: int
     chunks: int
     commits: int
-    """Commits in the stored history; 0 if `codesearch history` was never run for it."""
+    """Commits in the stored history; 0 if it was never read."""
+    source: str | None = None
+    """Where it was indexed from; None if that was before it was recorded."""
+    interrupted: bool = False
+    """An update stopped half way: what is searched is the commit before it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +152,17 @@ class ImpactResult:
 
 
 @dataclass(frozen=True, slots=True)
+class IssueView:
+    """An issue or a pull request a commit refers to."""
+
+    number: int
+    title: str
+    url: str
+    state: str
+    is_pull_request: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ChangeResult:
     sha: str
     authored_at: datetime
@@ -155,6 +173,21 @@ class ChangeResult:
     files: tuple[tuple[str, tuple[str, ...]], ...]
     """Each file the commit changed, with the definitions it changed in it."""
     score: float
+    pr_title: str | None = None
+    issues: tuple[IssueView, ...] = ()
+    """What the commit refers to besides its own pull request, as far as it was downloaded."""
+    url: str | None = None
+    """The commit on GitHub, when the repository is there."""
+
+
+@dataclass(frozen=True, slots=True)
+class Examples:
+    """Things to try on one repository, made from its own names and history."""
+
+    search: tuple[str, ...]
+    ask: tuple[str, ...]
+    impact: tuple[str, ...]
+    history: tuple[str, ...]
 
 
 class Service:
@@ -167,6 +200,7 @@ class Service:
         load_embedder: Callable[[str], Embedder] = LocalEmbedder,
         load_reranker: Callable[[str], Reranker] = LocalReranker,
         answerer: Answerer | None = None,
+        clone: Clone = git_clone,
     ) -> None:
         self._settings = settings
         self._engine = engine or store.get_engine()
@@ -182,6 +216,17 @@ class Service:
         # model that writes answers) serves many at once, so a search by name never
         # waits behind someone else's reranking.
         self._models = threading.Lock()
+        # Jobs take the models a batch at a time, through the same lock: a search
+        # waits for one batch, never for a whole repository to be indexed.
+        self._context = repositories.Context(
+            settings,
+            self._engine,
+            self._qdrant,
+            lambda: self._embedder(settings.embedding_model, Stages()),
+            clone,
+        )
+        self._jobs = Jobs(self._context)
+        self._web: dict[tuple[str, str | None], str | None] = {}
 
     @property
     def can_answer(self) -> bool:
@@ -207,6 +252,48 @@ class Service:
     def repositories(self) -> list[Repository]:
         with self._engine.connect() as connection:
             return [Repository(**row) for row in store.list_repositories(connection)]
+
+    def add_repository(self, url: str, name: str | None = None) -> Job:
+        """Start cloning, indexing and reading the history of a repository at an https address."""
+        return self._jobs.add(url, name)
+
+    def update_repository(self, repo: str) -> Job:
+        """Start fetching what is new and indexing it, with the history."""
+        return self._jobs.update(repo)
+
+    def read_history(self, repo: str) -> Job:
+        """Start reading the history of a repository up to the commit its code is at."""
+        return self._jobs.read_history(repo)
+
+    def remove_repository(self, repo: str) -> Job:
+        """Start deleting a repository's index and history, and the clone the page made."""
+        return self._jobs.remove(repo)
+
+    def jobs(self) -> list[Job]:
+        """The jobs that are waiting, running or recently over, the newest first."""
+        return self._jobs.recent()
+
+    def examples(self, repo: str) -> Examples:
+        """Questions to try that fit this repository: its most used names, its call paths."""
+        snapshot = self._snapshot(repo)
+        with self._engine.connect() as connection:
+            used = store.most_used_definitions(connection, snapshot.id, 3)
+            chain = store.call_chain_example(connection, snapshot.id)
+            caller = store.caller_example(connection, snapshot.id)
+            changed, path = store.most_changed(connection, repo)
+        described = caller or (used[1] if len(used) > 1 else None)
+        search = [*used[:1], *([f"how does {_words(described)} work"] if described else [])]
+        ask = []
+        if chain is not None:
+            ask.append(f"How does {chain[0]} end up calling {chain[1]}?")
+        if caller is not None:
+            ask.append(f"What does {caller} do, step by step?")
+        if used:
+            ask.append(f"What is {used[0]} for, and where is it used?")
+        history = [name for name in (changed, path) if name]
+        if changed:
+            history.append(f"Why was {changed} changed?")
+        return Examples(tuple(search), tuple(ask[:3]), tuple(used), tuple(history))
 
     def search(
         self, repo: str, query: str, mode: Mode = "rerank", limit: int = 10
@@ -330,6 +417,9 @@ class Service:
             shas = [hit.sha for hit in hits]
             rows = store.fetch_commits(connection, repo, shas)
             changed = store.load_commit_changes(connection, repo, shas)
+            linked = store.issues_of_commits(connection, repo, shas)
+            snapshot = store.find_snapshot(connection, repo)
+        web = self._web_address(snapshot)
         results = [
             ChangeResult(
                 sha=hit.sha,
@@ -342,11 +432,38 @@ class Service:
                     (path, tuple(names)) for path, names in changed.get(hit.sha, {}).items()
                 ),
                 score=hit.score,
+                pr_title=rows[hit.sha]["pr_title"],
+                issues=tuple(
+                    IssueView(
+                        issue["number"],
+                        issue["title"],
+                        issue["url"],
+                        issue["state"],
+                        issue["is_pull_request"],
+                    )
+                    for issue in linked.get(hit.sha, [])
+                    if issue["number"] != rows[hit.sha]["pr_number"]
+                ),
+                url=f"{web}/commit/{hit.sha}" if web else None,
             )
             for hit in hits
             if hit.sha in rows  # as for code: a point whose row is gone is left out
         ]
         return results, stages
+
+    def _web_address(self, snapshot: store.Snapshot | None) -> str | None:
+        """The repository's page on GitHub, from its clone's remote; None if it is not there."""
+        if snapshot is None:
+            return None
+        key = (snapshot.repo, snapshot.source)
+        if key not in self._web:
+            try:
+                clone = repositories.clone_of(self._context, snapshot)
+                found = github.repository_of(GitRepo(clone).remote_url())
+            except (GitError, repositories.RepositoryError):
+                found = None
+            self._web[key] = f"https://github.com/{found[0]}/{found[1]}" if found else None
+        return self._web[key]
 
     def _snapshot(self, repo: str) -> store.Snapshot:
         with self._engine.connect() as connection:
@@ -403,6 +520,13 @@ class Service:
 
     def _reranker_for(self, mode: Mode, stages: Stages) -> Reranker | None:
         return _TimedReranker(self._reranker, stages, self._models) if mode == "rerank" else None
+
+
+def _words(name: str) -> str:
+    """A definition's name as words: `get_environment_proxies` reads `get environment proxies`."""
+    last = name.rsplit(".", 1)[-1]
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", last).replace("_", " ")
+    return " ".join(spaced.split()).lower()
 
 
 @contextmanager

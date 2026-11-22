@@ -1,8 +1,9 @@
 """HTTP API.
 
 Under ``/api`` are the calls the web page makes: search, answers, impact and
-history. Each reply says how long every stage took. The page itself, once
-built (``web/dist``), is served from ``/`` by the same process.
+history, and adding, updating and removing repositories. Each reply to a
+question says how long every stage took. The page itself, once built
+(``web/dist``), is served from ``/`` by the same process.
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ import queue
 import re
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 import anyio
 from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi import Path as PathPart
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
@@ -29,6 +31,14 @@ from codesearch import __version__
 from codesearch.answering import Claim
 from codesearch.config import get_settings
 from codesearch.health import Check, run_checks, service_checks
+from codesearch.repositories import (
+    InvalidRepositoryError,
+    Job,
+    JobConflictError,
+    NotIndexedError,
+    RepositoryError,
+    RepositoryExistsError,
+)
 from codesearch.search import wants_code_only
 from codesearch.service import (
     AnswerError,
@@ -36,6 +46,7 @@ from codesearch.service import (
     AskListener,
     ChangeResult,
     CodeResult,
+    Examples,
     ImpactResult,
     Mode,
     NotConfiguredError,
@@ -58,6 +69,7 @@ _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 # Anchored: a pattern on a field only has to match somewhere in the value.
 RepoName = Annotated[str, StringConstraints(pattern=f"^{_REPO_NAME.pattern}$", max_length=100)]
+NameInPath = Annotated[str, PathPart(pattern=f"^{_REPO_NAME.pattern}$", max_length=100)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Limit = Annotated[int, Field(ge=1, le=50)]
 
@@ -68,6 +80,12 @@ _PLAIN_ERRORS: Mapping[type[Exception], int] = {
     UnknownSymbolError: status.HTTP_404_NOT_FOUND,
     NotConfiguredError: status.HTTP_503_SERVICE_UNAVAILABLE,
     AnswerError: status.HTTP_502_BAD_GATEWAY,
+    NotIndexedError: status.HTTP_404_NOT_FOUND,
+    InvalidRepositoryError: status.HTTP_400_BAD_REQUEST,
+    RepositoryExistsError: status.HTTP_409_CONFLICT,
+    JobConflictError: status.HTTP_409_CONFLICT,
+    # The rest: a request about a repository that cannot be done as things are.
+    RepositoryError: status.HTTP_409_CONFLICT,
 }
 # A streamed answer says something at least this often, in seconds, even while the
 # model is silent (loading, or reading a long prompt). Proxies close a connection
@@ -102,6 +120,12 @@ class Backend(Protocol):
     def changes(
         self, repo: str, query: str, mode: Mode = ..., limit: int = ...
     ) -> tuple[list[ChangeResult], Stages]: ...
+    def add_repository(self, url: str, name: str | None = ...) -> Job: ...
+    def update_repository(self, repo: str) -> Job: ...
+    def read_history(self, repo: str) -> Job: ...
+    def remove_repository(self, repo: str) -> Job: ...
+    def jobs(self) -> list[Job]: ...
+    def examples(self, repo: str) -> Examples: ...
 
 
 class HealthReport(BaseModel):
@@ -131,6 +155,8 @@ class RepositoryInfo(BaseModel):
     files: int
     chunks: int
     commits: int
+    interrupted: bool = False
+    """An update stopped half way; what is searched is the commit before it."""
 
 
 class Info(BaseModel):
@@ -222,6 +248,14 @@ class ChangedFile(BaseModel):
     definitions: list[str]
 
 
+class IssueOut(BaseModel):
+    number: int
+    title: str
+    url: str
+    state: str
+    is_pull_request: bool
+
+
 class CommitOut(BaseModel):
     sha: str
     authored_at: datetime
@@ -229,12 +263,68 @@ class CommitOut(BaseModel):
     subject: str
     pr_number: int | None
     pr_url: str | None
+    pr_title: str | None = None
+    issues: list[IssueOut] = []
+    """Issues and pull requests the commit refers to, besides its own pull request."""
+    url: str | None = None
+    """The commit on GitHub."""
     files: list[ChangedFile]
     score: float
 
 
 class ChangesResponse(Timed):
     commits: list[CommitOut]
+
+
+class AddRequest(BaseModel):
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    """The repository's https address."""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None = None
+    """What to call it; the last part of its address if left out."""
+
+
+class JobOut(BaseModel):
+    id: str
+    kind: Literal["add", "update", "history", "remove"]
+    repo: str
+    state: Literal["queued", "running", "done", "failed"]
+    stage: str | None
+    done: int
+    total: int | None
+    message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class JobsResponse(BaseModel):
+    jobs: list[JobOut]
+
+
+class ExamplesResponse(BaseModel):
+    search: list[str]
+    ask: list[str]
+    impact: list[str]
+    history: list[str]
+
+
+def _job(job: Job) -> JobOut:
+    def when(seconds: float | None) -> datetime | None:
+        return None if seconds is None else datetime.fromtimestamp(seconds, UTC)
+
+    return JobOut(
+        id=job.id,
+        kind=job.kind,
+        repo=job.repo,
+        state=job.state,
+        stage=job.stage,
+        done=job.done,
+        total=job.total,
+        message=job.message,
+        created_at=datetime.fromtimestamp(job.created, UTC),
+        started_at=when(job.started),
+        finished_at=when(job.finished),
+    )
 
 
 def _timed(stages: Stages) -> dict[str, object]:
@@ -361,7 +451,7 @@ def create_app(
     queue and ``backend`` the real search service; tests pass fakes so they
     can run without any service.
     """
-    app = FastAPI(title="codesearch", version=__version__)
+    app = FastAPI(title="Code Search", version=__version__)
     created: list[Backend] = []
 
     def service() -> Backend:
@@ -409,6 +499,7 @@ def create_app(
                     files=repo.files,
                     chunks=repo.chunks,
                     commits=repo.commits,
+                    interrupted=repo.interrupted,
                 )
                 for repo in current.repositories()
             ],
@@ -535,6 +626,18 @@ def create_app(
                         "subject": commit.subject,
                         "pr_number": commit.pr_number,
                         "pr_url": commit.pr_url,
+                        "pr_title": commit.pr_title,
+                        "issues": [
+                            {
+                                "number": issue.number,
+                                "title": issue.title,
+                                "url": issue.url,
+                                "state": issue.state,
+                                "is_pull_request": issue.is_pull_request,
+                            }
+                            for issue in commit.issues
+                        ],
+                        "url": commit.url,
                         "files": [
                             {"path": path, "definitions": list(names)}
                             for path, names in commit.files
@@ -545,6 +648,45 @@ def create_app(
                 ],
                 **_timed(stages),
             }
+        )
+
+    @app.get("/api/jobs")
+    def jobs() -> JobsResponse:
+        """Adding, updating and removing repositories: what is waiting, running or recently over."""
+        return JobsResponse(jobs=[_job(job) for job in service().jobs()])
+
+    @app.post("/api/repositories", status_code=status.HTTP_202_ACCEPTED)
+    def add_repository(request: AddRequest) -> JobOut:
+        """Clone a repository from its https address, index its code and read its history.
+
+        Answers at once with the job; ``/api/jobs`` tells how it goes.
+        """
+        return _job(service().add_repository(request.url, request.name or None))
+
+    @app.post("/api/repositories/{name}/update", status_code=status.HTTP_202_ACCEPTED)
+    def update_repository(name: NameInPath) -> JobOut:
+        """Fetch what is new in a repository and bring its index and history up to it."""
+        return _job(service().update_repository(name))
+
+    @app.post("/api/repositories/{name}/history", status_code=status.HTTP_202_ACCEPTED)
+    def read_history(name: NameInPath) -> JobOut:
+        """Read a repository's commits, issues and pull requests, up to its indexed commit."""
+        return _job(service().read_history(name))
+
+    @app.delete("/api/repositories/{name}", status_code=status.HTTP_202_ACCEPTED)
+    def remove_repository(name: NameInPath) -> JobOut:
+        """Delete a repository's index and history, and the clone the page made of it."""
+        return _job(service().remove_repository(name))
+
+    @app.get("/api/repositories/{name}/examples")
+    def examples(name: NameInPath) -> ExamplesResponse:
+        """Things to try on a repository, made from its own names and history."""
+        found = service().examples(name)
+        return ExamplesResponse(
+            search=list(found.search),
+            ask=list(found.ask),
+            impact=list(found.impact),
+            history=list(found.history),
         )
 
     @app.post("/webhooks/github", status_code=status.HTTP_202_ACCEPTED)

@@ -138,6 +138,13 @@ class GitRepo:
         """The hash of every commit in the history of ``rev``, itself included."""
         return frozenset(self._git("rev-list", self.resolve(rev), "--").decode("ascii").split())
 
+    def count_commits(self, rev: str, since: str | None = None) -> int:
+        """How many commits `log_patches` with the same arguments goes through."""
+        revisions = [self.resolve(rev)]
+        if since is not None:
+            revisions.append("^" + self.resolve(since))
+        return int(self._git("rev-list", "--count", *revisions, "--").decode("ascii").strip())
+
     def remote_url(self, remote: str = "origin") -> str | None:
         """Where the repository was cloned from, or None if it has no such remote."""
         try:

@@ -21,6 +21,8 @@ export interface Repository {
   chunks: number;
   /** Commits in the stored history; 0 if none was read. */
   commits: number;
+  /** An update stopped half way: what is searched is the commit before it. */
+  interrupted?: boolean;
 }
 
 export interface Info {
@@ -92,6 +94,15 @@ export interface ChangedFile {
   definitions: string[];
 }
 
+/** An issue or a pull request a commit refers to. */
+export interface Issue {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  is_pull_request: boolean;
+}
+
 export interface Commit {
   sha: string;
   authored_at: string;
@@ -99,12 +110,47 @@ export interface Commit {
   subject: string;
   pr_number: number | null;
   pr_url: string | null;
+  /** The title of its pull request, once the pull requests were downloaded. */
+  pr_title?: string | null;
+  /** Issues and pull requests it refers to, besides its own pull request. */
+  issues?: Issue[];
+  /** The commit on GitHub. */
+  url?: string | null;
   files: ChangedFile[];
   score: number;
 }
 
 export interface ChangesResponse extends Timed {
   commits: Commit[];
+}
+
+export type JobKind = "add" | "update" | "history" | "remove";
+export type JobState = "queued" | "running" | "done" | "failed";
+
+/** Adding, updating, reading the history of or removing a repository, on the server. */
+export interface Job {
+  id: string;
+  kind: JobKind;
+  repo: string;
+  state: JobState;
+  /** What it is doing now, in a few words: "embedding code". */
+  stage: string | null;
+  done: number;
+  /** How much the stage has to do, when that is known. */
+  total: number | null;
+  /** Once it is over: what it did, or why it failed. */
+  message: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+/** Things to try on one repository, made from its own names and history. */
+export interface Examples {
+  search: string[];
+  ask: string[];
+  impact: string[];
+  history: string[];
 }
 
 /** A failed call, with a message that can be shown as it is. */
@@ -266,8 +312,20 @@ async function askStream(body: Question, progress: AskProgress, signal?: AbortSi
   throw new ApiError("The connection to the server was lost before the answer was complete.", 0);
 }
 
+function repository(name: string, action = ""): string {
+  return `/api/repositories/${encodeURIComponent(name)}${action}`;
+}
+
 export const api = {
   info: (signal?: AbortSignal) => request<Info>("/api/info", { signal }),
+  jobs: (signal?: AbortSignal) => request<{ jobs: Job[] }>("/api/jobs", { signal }).then((body) => body.jobs),
+  addRepository: (body: { url: string; name?: string }) =>
+    post<Job>("/api/repositories", { url: body.url, name: body.name?.trim() || null }),
+  updateRepository: (name: string) => post<Job>(repository(name, "/update"), {}),
+  readHistory: (name: string) => post<Job>(repository(name, "/history"), {}),
+  removeRepository: (name: string) => request<Job>(repository(name), { method: "DELETE" }),
+  examples: (name: string, signal?: AbortSignal) =>
+    request<Examples>(repository(name, "/examples"), { signal }),
   search: (body: Query, signal?: AbortSignal) => post<SearchResponse>("/api/search", body, signal),
   ask: (body: Question, signal?: AbortSignal) => post<AskResponse>("/api/ask", body, signal),
   askStream,

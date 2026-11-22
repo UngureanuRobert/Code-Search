@@ -7,8 +7,6 @@ import { QueryForm } from "./QueryForm";
 import { Status } from "./Status";
 import { Timings } from "./Timings";
 
-const EXAMPLES = ["Client.send", "BaseTransport", "get_environment_proxies"];
-
 // How the target of a reference was worked out, from surest to a guess.
 const CONFIDENCE: Record<string, string> = {
   local: "defined in the same file",
@@ -68,7 +66,7 @@ function Impact({ data }: { data: ImpactResponse }) {
 }
 
 /** What would be affected by changing a function or a class. */
-export function ImpactPanel({ repo }: { repo: string }) {
+export function ImpactPanel({ repo, examples }: { repo: string; examples: string[] }) {
   const [symbol, setSymbol] = useState("");
   const [depth, setDepth] = useState(3);
   const [state, run] = useRequest<ImpactResponse>();
@@ -77,12 +75,12 @@ export function ImpactPanel({ repo }: { repo: string }) {
     <>
       <QueryForm
         label="A function, a method or a class"
-        placeholder="Client.send"
+        placeholder={examples[0] ?? "Client.send"}
         value={symbol}
         onChange={setSymbol}
         submitText="Show what depends on it"
         busy={state.status === "loading"}
-        examples={EXAMPLES}
+        examples={examples}
         onSubmit={() => run((signal) => api.impact({ repo, symbol, depth }, signal))}
       >
         <label className="inline">

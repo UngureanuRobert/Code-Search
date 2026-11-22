@@ -2,22 +2,22 @@ version = 1
 revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
-    "python_full_version >= '3.15' and extra != 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu'",
-    "python_full_version == '3.14.*' and extra != 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu'",
-    "python_full_version == '3.13.*' and extra != 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu'",
-    "python_full_version < '3.13' and extra != 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu'",
-    "python_full_version >= '3.15' and sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.14.*' and sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.13.*' and sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version < '3.13' and sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version >= '3.15' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.14.*' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.13.*' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version < '3.13' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version >= '3.15' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.14.*' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.13.*' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version < '3.13' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
+    "python_full_version >= '3.15' and extra != 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu'",
+    "python_full_version == '3.14.*' and extra != 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu'",
+    "python_full_version == '3.13.*' and extra != 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu'",
+    "python_full_version < '3.13' and extra != 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu'",
+    "python_full_version >= '3.15' and sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.14.*' and sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.13.*' and sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version < '3.13' and sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version >= '3.15' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.14.*' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.13.*' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version < '3.13' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version >= '3.15' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.14.*' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.13.*' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version < '3.13' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
 ]
 conflicts = [[
     { package = "codesearch", group = "cpu" },
@@ -95,7 +95,7 @@ version = "4.15.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
-    { name = "typing-extensions", marker = "python_full_version < '3.15' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.15' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a9/d2/f4d173e22df740bc37b1db102b386ba719b66e95b0f0d751f556b387e6d2/anyio-4.15.1.tar.gz", hash = "sha256:9f28306018cbd6d329e64a36d58256edff76dd996fe423bc957326e578b82a94", size = 276966, upload-time = "2026-09-05T10:42:39.44Z" }
 wheels = [
@@ -293,8 +293,8 @@ dependencies = [
 
 [package.dev-dependencies]
 cpu = [
-    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 dev = [
     { name = "httpx" },
@@ -458,7 +458,7 @@ name = "cuda-bindings"
 version = "13.4.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder", marker = "(python_full_version < '3.15' and extra != 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "cuda-pathfinder", marker = "(python_full_version < '3.15' and extra != 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/65/11/1293429c1c3a3e19b551275e65efddd122a905bbe7e368816a59f3ef2a41/cuda_bindings-13.4.3-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:bfbd3f7d4ac04dd41dc49121b9e408c8283992f47124c2290ecb79bbbadcca8e", size = 6488226, upload-time = "2026-09-23T02:22:00.578Z" },
@@ -497,43 +497,43 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'aarch64' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (platform_machine == 'x86_64' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cufile", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'aarch64' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (platform_machine == 'x86_64' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 curand = [
-    { name = "nvidia-curand", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-curand", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-9-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-codesearch-cpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 
 [[package]]
@@ -782,12 +782,12 @@ name = "httpx2"
 version = "2.13.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "anyio", marker = "sys_platform != 'emscripten' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "httpcore2", marker = "sys_platform != 'emscripten' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "anyio", marker = "sys_platform != 'emscripten' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "httpcore2", marker = "sys_platform != 'emscripten' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
     { name = "idna" },
-    { name = "truststore", marker = "sys_platform != 'emscripten' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "truststore", marker = "sys_platform != 'emscripten' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d5/44/474bef2a0e9d90f1715d32cb98b0738695ca17ba324095fb2497ed7fbd59/httpx2-2.13.1.tar.gz", hash = "sha256:e48744a19e3af5ee48313d0ce5fe941d5422fae5705ea922a4aabf94d7800dfa", size = 100405, upload-time = "2026-09-23T07:47:23.052Z" }
 wheels = [
@@ -811,7 +811,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -1343,7 +1343,7 @@ version = "2.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ast-serialize" },
-    { name = "librt", marker = "platform_python_implementation != 'PyPy' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "librt", marker = "platform_python_implementation != 'PyPy' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
     { name = "mypy-extensions" },
     { name = "pathspec" },
     { name = "typing-extensions" },
@@ -1505,7 +1505,7 @@ name = "nvidia-cublas"
 version = "13.1.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-nvrtc", marker = "extra == 'group-9-codesearch-gpu' or extra != 'group-9-codesearch-cpu'" },
+    { name = "nvidia-cuda-nvrtc", marker = "extra == 'group-10-codesearch-gpu' or extra != 'group-10-codesearch-cpu'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a7/a1/0bd24ee8c8d03adac032fd2909426a00c88f8c57961b1277ded97f91119f/nvidia_cublas-13.1.1.3-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:b7a210458267ac818974c53038fbec2e969d5c99f305ab15c72522fa9f001dd5", size = 542848918, upload-time = "2026-04-08T18:46:22.985Z" },
@@ -1548,7 +1548,7 @@ name = "nvidia-cudnn-cu13"
 version = "9.24.0.43"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra == 'group-9-codesearch-gpu' or extra != 'group-9-codesearch-cpu'" },
+    { name = "nvidia-cublas", marker = "extra == 'group-10-codesearch-gpu' or extra != 'group-10-codesearch-cpu'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ca/30/7c257e3d5cb4fecb147b93895c66e29c93f8e76d74b45bb418ff0587c4ec/nvidia_cudnn_cu13-9.24.0.43-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:a6812a554a1ff0413e9c52b84c26c050380649ab9615f9c16bded368ce9f421f", size = 650976863, upload-time = "2026-07-02T16:23:39.248Z" },
@@ -1561,7 +1561,7 @@ name = "nvidia-cufft"
 version = "12.0.0.61"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra == 'group-9-codesearch-gpu' or extra != 'group-9-codesearch-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "extra == 'group-10-codesearch-gpu' or extra != 'group-10-codesearch-cpu'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8b/ae/f417a75c0259e85c1d2f83ca4e960289a5f814ed0cea74d18c353d3e989d/nvidia_cufft-12.0.0.61-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2708c852ef8cd89d1d2068bdbece0aa188813a0c934db3779b9b1faa8442e5f5", size = 214053554, upload-time = "2025-09-04T08:31:38.196Z" },
@@ -1593,9 +1593,9 @@ name = "nvidia-cusolver"
 version = "12.0.4.66"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra == 'group-9-codesearch-gpu' or extra != 'group-9-codesearch-cpu'" },
-    { name = "nvidia-cusparse", marker = "extra == 'group-9-codesearch-gpu' or extra != 'group-9-codesearch-cpu'" },
-    { name = "nvidia-nvjitlink", marker = "extra == 'group-9-codesearch-gpu' or extra != 'group-9-codesearch-cpu'" },
+    { name = "nvidia-cublas", marker = "extra == 'group-10-codesearch-gpu' or extra != 'group-10-codesearch-cpu'" },
+    { name = "nvidia-cusparse", marker = "extra == 'group-10-codesearch-gpu' or extra != 'group-10-codesearch-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "extra == 'group-10-codesearch-gpu' or extra != 'group-10-codesearch-cpu'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c8/c3/b30c9e935fc01e3da443ec0116ed1b2a009bb867f5324d3f2d7e533e776b/nvidia_cusolver-12.0.4.66-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:02c2457eaa9e39de20f880f4bd8820e6a1cfb9f9a34f820eb12a155aa5bc92d2", size = 223467760, upload-time = "2025-09-04T08:33:04.222Z" },
@@ -1608,7 +1608,7 @@ name = "nvidia-cusparse"
 version = "12.6.3.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra == 'group-9-codesearch-gpu' or extra != 'group-9-codesearch-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "extra == 'group-10-codesearch-gpu' or extra != 'group-10-codesearch-cpu'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f8/94/5c26f33738ae35276672f12615a64bd008ed5be6d1ebcb23579285d960a9/nvidia_cusparse-12.6.3.3-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:80bcc4662f23f1054ee334a15c72b8940402975e0eab63178fc7e670aa59472c", size = 162155568, upload-time = "2025-09-04T08:33:42.864Z" },
@@ -1727,7 +1727,7 @@ name = "portalocker"
 version = "3.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pywin32", marker = "sys_platform == 'win32' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "pywin32", marker = "sys_platform == 'win32' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5e/77/65b857a69ed876e1951e88aaba60f5ce6120c33703f7cb61a3c894b8c1b6/portalocker-3.2.0.tar.gz", hash = "sha256:1f3002956a54a8c3730586c5c77bf18fae4149e07eaf1c29fc3faf4d5a3f89ac", size = 95644, upload-time = "2025-06-14T13:20:40.03Z" }
 wheels = [
@@ -1782,8 +1782,8 @@ name = "psycopg"
 version = "3.3.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "tzdata", marker = "sys_platform == 'win32' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "tzdata", marker = "sys_platform == 'win32' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/26/3ea4ca5eaea1c0debcdf7ee7c1613fbe721dc27a03c461c0817ffd8a0601/psycopg-3.3.6.tar.gz", hash = "sha256:c081f2250df751a943036e42db6df4571c66cd0aabe8291a7a506512b12007d2", size = 168171, upload-time = "2026-09-18T13:22:55.152Z" }
 wheels = [
@@ -1792,7 +1792,7 @@ wheels = [
 
 [package.optional-dependencies]
 binary = [
-    { name = "psycopg-binary", marker = "implementation_name != 'pypy' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "psycopg-binary", marker = "implementation_name != 'pypy' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 
 [[package]]
@@ -1964,7 +1964,7 @@ name = "pytest"
 version = "9.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -2412,9 +2412,9 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "tokenizers" },
-    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
-    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'group-9-codesearch-gpu'" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
+    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'group-10-codesearch-gpu'" },
     { name = "tqdm" },
     { name = "transformers" },
     { name = "typing-extensions" },
@@ -2547,7 +2547,7 @@ version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/2b/3850dc6bf7ef71b088962eba31dafc6cffd2f96e577ebb0bb316df96da3e/starlette-1.7.0.tar.gz", hash = "sha256:c79f74ea63cff761804fbbfb182f1e0b440c2d07b164d24700c5a1bab5d6ff5d", size = 2736246, upload-time = "2026-09-23T07:30:26.35Z" }
 wheels = [
@@ -2607,30 +2607,30 @@ name = "torch"
 version = "2.14.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.15' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.14.*' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.13.*' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version < '3.13' and sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version >= '3.15' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.14.*' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version == '3.13.*' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
-    "python_full_version < '3.13' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu'",
+    "python_full_version >= '3.15' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.14.*' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.13.*' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version < '3.13' and sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version >= '3.15' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.14.*' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version == '3.13.*' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
+    "python_full_version < '3.13' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu'",
 ]
 dependencies = [
-    { name = "cuda-bindings", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "filelock", marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
-    { name = "fsspec", marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
-    { name = "jinja2", marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
-    { name = "networkx", marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
-    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "setuptools", marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
-    { name = "sympy", marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
-    { name = "triton", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (extra != 'group-9-codesearch-cpu' and extra != 'group-9-codesearch-gpu')" },
+    { name = "cuda-bindings", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "filelock", marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
+    { name = "fsspec", marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
+    { name = "jinja2", marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
+    { name = "networkx", marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
+    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "setuptools", marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
+    { name = "sympy", marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
+    { name = "triton", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (extra != 'group-10-codesearch-cpu' and extra != 'group-10-codesearch-gpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4b/3c/379349820e9a6e713826de3d0b88f07728541bdcabe2a3afd128871cdc4b/torch-2.14.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:420dbf314c180ee4b86e9bc00aee5746a7d6e5bacdd7df925af671ed393f0b2e", size = 127307099, upload-time = "2026-09-30T17:44:10.421Z" },
@@ -2662,13 +2662,13 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "fsspec", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "jinja2", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "networkx", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "setuptools", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "sympy", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "typing-extensions", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-cpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "filelock", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "fsspec", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "jinja2", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "networkx", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "setuptools", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "sympy", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "typing-extensions", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-cpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-linux_s390x.whl", hash = "sha256:6b06a7f6275c5fdecaf1dbf5546f0820b024a97785575bb99e3d9930d83cd86b", upload-time = "2026-09-30T19:47:30Z" },
@@ -2708,20 +2708,20 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 dependencies = [
-    { name = "cuda-bindings", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra == 'group-9-codesearch-gpu') or (python_full_version >= '3.15' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "filelock", marker = "extra == 'group-9-codesearch-gpu'" },
-    { name = "fsspec", marker = "extra == 'group-9-codesearch-gpu'" },
-    { name = "jinja2", marker = "extra == 'group-9-codesearch-gpu'" },
-    { name = "networkx", marker = "extra == 'group-9-codesearch-gpu'" },
-    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra == 'group-9-codesearch-gpu') or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "setuptools", marker = "extra == 'group-9-codesearch-gpu'" },
-    { name = "sympy", marker = "extra == 'group-9-codesearch-gpu'" },
-    { name = "triton", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra == 'group-9-codesearch-gpu') or (python_full_version >= '3.15' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform != 'linux' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
-    { name = "typing-extensions", marker = "extra == 'group-9-codesearch-gpu'" },
+    { name = "cuda-bindings", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra == 'group-10-codesearch-gpu') or (python_full_version >= '3.15' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "filelock", marker = "extra == 'group-10-codesearch-gpu'" },
+    { name = "fsspec", marker = "extra == 'group-10-codesearch-gpu'" },
+    { name = "jinja2", marker = "extra == 'group-10-codesearch-gpu'" },
+    { name = "networkx", marker = "extra == 'group-10-codesearch-gpu'" },
+    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-codesearch-gpu') or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "setuptools", marker = "extra == 'group-10-codesearch-gpu'" },
+    { name = "sympy", marker = "extra == 'group-10-codesearch-gpu'" },
+    { name = "triton", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra == 'group-10-codesearch-gpu') or (python_full_version >= '3.15' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform != 'linux' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
+    { name = "typing-extensions", marker = "extra == 'group-10-codesearch-gpu'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:6afc5e5944fb0bd927e08d32a11f71d19154001f1c81fa00a6ed81a217451795", upload-time = "2026-09-30T20:23:37Z" },
@@ -2749,7 +2749,7 @@ name = "tqdm"
 version = "4.70.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz", hash = "sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4", size = 171846, upload-time = "2026-09-11T07:25:16.601Z" }
 wheels = [
@@ -2851,7 +2851,7 @@ version = "0.27.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
     { name = "rich" },
     { name = "shellingham" },
 ]
@@ -2895,7 +2895,7 @@ name = "tzlocal"
 version = "5.4.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "tzdata", marker = "sys_platform == 'win32' or (extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "tzdata", marker = "sys_platform == 'win32' or (extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/81/5b/879b2f932adfa7a053c360d50bc896c977fa6426109185f7c12ebdd0cb9d/tzlocal-5.4.4.tar.gz", hash = "sha256:8dbb8660838688a7b6ba4fed31d18dedf842afb4d47ca050d6d891c2c15f3be4", size = 31170, upload-time = "2026-06-29T08:03:40.026Z" }
 wheels = [
@@ -2929,7 +2929,7 @@ standard = [
     { name = "httptools" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
-    { name = "uvloop", marker = "(platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32') or (platform_python_implementation == 'PyPy' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'cygwin' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-9-codesearch-cpu' and extra == 'group-9-codesearch-gpu')" },
+    { name = "uvloop", marker = "(platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32') or (platform_python_implementation == 'PyPy' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'cygwin' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu') or (sys_platform == 'win32' and extra == 'group-10-codesearch-cpu' and extra == 'group-10-codesearch-gpu')" },
     { name = "watchfiles" },
     { name = "websockets" },
 ]

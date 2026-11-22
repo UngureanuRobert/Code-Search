@@ -38,7 +38,7 @@ from codesearch import github, store
 from codesearch.analysis import analyze
 from codesearch.domain import Symbol
 from codesearch.gitrepo import BlobReader, GitError, GitRepo
-from codesearch.indexer import DENSE, SPARSE, ensure_collection
+from codesearch.indexer import DENSE, SPARSE, Progress, ensure_collection
 from codesearch.languages import MARKDOWN, detect_language
 from codesearch.lexical import document_vector, tokenize
 from codesearch.models import Embedder
@@ -343,12 +343,14 @@ def update_history(
     echo: Callable[[str], None] = lambda message: None,
     get: github.Get = github.http_get,
     wait_for_lock: bool = False,
+    progress: Progress | None = None,
 ) -> HistoryReport:
     """Bring the stored history of ``repo_name`` up to ``rev``.
 
     Reads the commits that are not stored yet, the issues and pull requests
     that changed on GitHub since the last run, and indexes for search every
     commit whose text is new or different. ``full`` reads all commits again.
+    ``progress`` is told each stage as it goes, with how far along it is.
 
     One process at a time does this for a repository; see `index_repository`.
     """
@@ -366,7 +368,12 @@ def update_history(
             full,
             echo,
             get,
+            progress or _quiet,
         )
+
+
+def _quiet(stage: str, done: int, total: int | None) -> None:
+    return None
 
 
 def point_id(repo_name: str, sha: str) -> str:
@@ -387,6 +394,7 @@ def _update(
     full: bool,
     echo: Callable[[str], None],
     get: github.Get,
+    progress: Progress,
 ) -> HistoryReport:
     started = time.perf_counter()
     git = GitRepo(repo_path)
@@ -414,7 +422,7 @@ def _update(
                 store.clear_search_texts(connection, repo_name)
         qdrant.delete(collection, points_selector=models.FilterSelector(filter=of_repo))
 
-    added = _read_commits(git, head, since, repo_name, embedder.name, engine, echo)
+    added = _read_commits(git, head, since, repo_name, embedder.name, engine, echo, progress)
 
     repository = github.repository_of(git.remote_url())
     if not use_github:
@@ -422,10 +430,11 @@ def _update(
     elif repository is None:
         outcome, fetched = "the origin of the repository is not on GitHub", 0
     else:
-        outcome, fetched = _sync_issues(repository, repo_name, token, engine, echo, get)
+        progress("downloading issues and pull requests", 0, None)
+        outcome, fetched = _sync_issues(repository, repo_name, token, engine, echo, get, progress)
 
     written, embedded = _index_commits(
-        repo_name, repository, embedder, engine, qdrant, collection, echo
+        repo_name, repository, embedder, engine, qdrant, collection, echo, progress
     )
     with engine.connect() as connection:
         commits = len(store.commit_shas(connection, repo_name))
@@ -481,10 +490,14 @@ def _read_commits(
     model: str,
     engine: Engine,
     echo: Callable[[str], None],
+    progress: Progress = _quiet,
 ) -> int:
     with engine.connect() as connection:
         known = store.commit_shas(connection, repo_name)
         first = position = store.next_commit_position(connection, repo_name)
+    # Commits stored by a run that stopped are in the count, and passed over quickly.
+    total = git.count_commits(head, since)
+    progress("reading commits", 0, total)
     commits: list[store.Row] = []
     changes: list[store.Row] = []
 
@@ -516,7 +529,10 @@ def _read_commits(
         if len(commits) == _COMMIT_BATCH:
             flush()
             echo(f"read {position - first} commits")
+        if (position - first) % 25 == 0:
+            progress("reading commits", min(position - first, total), total)
     flush()
+    progress("reading commits", total, total)
     with engine.begin() as connection:
         store.save_history_head(connection, repo_name, head, model)
     return position - first
@@ -529,6 +545,7 @@ def _sync_issues(
     engine: Engine,
     echo: Callable[[str], None],
     get: github.Get,
+    progress: Progress = _quiet,
 ) -> tuple[str, int]:
     """Download what changed on GitHub; returns how it went and how many items arrived."""
     with engine.connect() as connection:
@@ -542,6 +559,7 @@ def _sync_issues(
                 store.upsert_issues(connection, repo_name, page)
             fetched += len(page)
             echo(f"fetched {fetched} issues and pull requests")
+            progress("downloading issues and pull requests", fetched, None)
     except github.GitHubError as error:
         return f"stopped early ({error}); run again to continue", fetched
     return "synced", fetched
@@ -555,6 +573,7 @@ def _index_commits(
     qdrant: QdrantClient,
     collection: str,
     echo: Callable[[str], None],
+    progress: Progress = _quiet,
 ) -> tuple[int, int]:
     """Write to the search index every commit whose text is new or changed."""
     with engine.connect() as connection:
@@ -597,6 +616,7 @@ def _index_commits(
         (key for key in text_by_hash if key not in known), key=lambda key: len(text_by_hash[key])
     )
     for start in range(0, len(missing), _EMBED_BATCH):
+        progress("embedding commits", start, len(missing))
         batch = missing[start : start + _EMBED_BATCH]
         fresh = dict(
             zip(batch, embedder.embed_documents([text_by_hash[key] for key in batch]), strict=True)
@@ -607,6 +627,7 @@ def _index_commits(
 
     pr_numbers = {commit["sha"]: commit["pr_number"] for commit in commits}
     for start in range(0, len(stale), _EMBED_BATCH):
+        progress("writing the search index", start, len(stale))
         batch = stale[start : start + _EMBED_BATCH]
         # A batch at a time: the vectors of a long history do not fit in memory at once.
         with engine.connect() as connection:

@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AskResponse, ChangesResponse, ImpactResponse, Info, SearchResponse } from "./api";
+import type { AskResponse, ChangesResponse, Examples, ImpactResponse, Info, Job, SearchResponse } from "./api";
 import { App } from "./App";
 
 const INFO: Info = {
@@ -81,6 +81,35 @@ const CHANGES: ChangesResponse = {
   total_ms: 4,
 };
 
+const EXAMPLES: Examples = {
+  search: ["AsyncClient", "get environment proxies"],
+  ask: ["How does Client.get end up calling HTTPTransport.handle_request?"],
+  impact: ["Client.send"],
+  history: ["Client.send", "httpx/_client.py"],
+};
+
+function job(fields: Partial<Job> & Pick<Job, "kind" | "repo">): Job {
+  return {
+    id: `${fields.kind}-${fields.repo}`,
+    state: "queued",
+    stage: null,
+    done: 0,
+    total: null,
+    message: null,
+    created_at: "2026-11-18T10:00:00Z",
+    started_at: null,
+    finished_at: null,
+    ...fields,
+  };
+}
+
+/** What every page asks for by itself, whatever a test is about. */
+function background(path: string, jobs: Job[] = []): Response | null {
+  if (path === "/api/jobs") return new Response(JSON.stringify({ jobs }));
+  if (path.endsWith("/examples")) return new Response(JSON.stringify(EXAMPLES));
+  return null;
+}
+
 /** Server-sent events, as the server writes them. */
 function sse(...events: Array<[string, unknown]>): string {
   return events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
@@ -90,16 +119,25 @@ function sse(...events: Array<[string, unknown]>): string {
  * A server made of canned replies; remembers what it was sent. A streamed
  * answer is given as its last event, unless the reply is the events themselves.
  */
-function serve(replies: Record<string, unknown>, info: Info | number = INFO) {
+function serve(
+  replies: Record<string, unknown>,
+  info: Info | number = INFO,
+  live: { jobs: Job[]; info?: Info } = { jobs: [] },
+) {
   const sent: Array<{ path: string; body: unknown }> = [];
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     if (path === "/api/info") {
       if (typeof info === "number") return new Response("{}", { status: info });
-      return new Response(JSON.stringify(info));
+      return new Response(JSON.stringify(live.info ?? info));
     }
-    sent.push({ path, body: JSON.parse(String(init?.body)) });
+    const asked = background(path, live.jobs);
+    if (asked) return asked;
+    sent.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const reply = replies[path];
     if (reply === undefined) return new Response(JSON.stringify({ detail: "no such thing" }), { status: 404 });
+    if (typeof reply === "object" && reply !== null && "refused" in reply) {
+      return new Response(JSON.stringify({ detail: reply.refused }), { status: 400 });
+    }
     if (path === "/api/ask/stream") {
       const events = typeof reply === "string" ? reply : sse(["done", reply]);
       return new Response(events, { headers: { "Content-Type": "text/event-stream" } });
@@ -165,7 +203,7 @@ describe("the page", () => {
     render(<App />);
     const { user, panel } = await open("Search");
 
-    await user.click(within(panel).getByRole("button", { name: "AsyncClient" }));
+    await user.click(await within(panel).findByRole("button", { name: "AsyncClient" }));
     await user.selectOptions(within(panel).getByRole("combobox", { name: "Mode" }), "symbol");
     await user.click(within(panel).getByRole("button", { name: "Search" }));
 
@@ -226,12 +264,13 @@ describe("the page", () => {
   });
 
   it("says that a local model is free and slow, and asks without quoting a price", async () => {
-    const local = { ...INFO, answer_model: "qwen3.5:4b", answer_local: true, typical_answer_cost_usd: 0 };
-    serve({ "/api/ask/stream": { ...ANSWER, model: "qwen3.5:4b", cost_usd: 0 } }, local);
+    const local = { ...INFO, answer_model: "qwen2.5-coder:3b", answer_local: true, typical_answer_cost_usd: 0 };
+    serve({ "/api/ask/stream": { ...ANSWER, model: "qwen2.5-coder:3b", cost_usd: 0 } }, local);
     render(<App />);
     const { user, panel } = await open("Ask");
 
-    expect(within(panel).getByText(/running on the server itself/)).toBeTruthy();
+    expect(within(panel).getByText("Qwen2.5-Coder 3B")).toBeTruthy();
+    expect(within(panel).getByText(/running locally: free and\s+private/)).toBeTruthy();
     expect(within(panel).queryByText(/paid Anthropic API/)).toBeNull();
     await user.type(within(panel).getByRole("textbox"), "How is a request sent?");
     await user.click(within(panel).getByRole("button", { name: "Ask (free)" }));
@@ -246,6 +285,8 @@ describe("the page", () => {
     let finish = () => {};
     vi.stubGlobal("fetch", async (path: string) => {
       if (path === "/api/info") return new Response(JSON.stringify(INFO));
+      const asked = background(path);
+      if (asked) return asked;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           const unchecked = ANSWER.sources.map((source) => ({ ...source, cited: false }));
@@ -367,21 +408,208 @@ describe("the page", () => {
     expect(within(fresh).getByRole("textbox")).toHaveProperty("value", "");
   });
 
-  it("says how to read the history of a repository that has none", async () => {
-    serve({});
+  it("reads the history by itself the first time, and runs the search made meanwhile", async () => {
+    const reading = job({ kind: "history", repo: "tiny", state: "running", stage: "reading commits", done: 2, total: 8 });
+    const live: { jobs: Job[]; info?: Info } = { jobs: [] };
+    const sent = serve({ "/api/repositories/tiny/history": reading, "/api/changes": CHANGES }, INFO, live);
+    render(<App />);
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Repository" }), "tiny");
+    expect(sent).toEqual([]); // nothing is read until someone opens the tab
+    live.jobs = [reading];
+
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    const panel = screen.getByRole("tabpanel", { name: "History" });
+    expect((await screen.findByRole("region", { name: "Reading the history of tiny" })).textContent).toContain(
+      "reading commits · 2 of 8",
+    );
+    expect(sent).toEqual([{ path: "/api/repositories/tiny/history", body: {} }]);
+
+    await user.type(within(panel).getByRole("textbox"), "which change fixed it");
+    await user.click(within(panel).getByRole("button", { name: "Find the change" }));
+    expect(await within(panel).findByText(/runs as soon as the history is read/)).toBeTruthy();
+    expect(sent.some((call) => call.path === "/api/changes")).toBe(false);
+
+    live.jobs = [{ ...reading, state: "done", message: "History: 8 commits." }];
+    live.info = {
+      ...INFO,
+      repositories: INFO.repositories.map((repo) => (repo.name === "tiny" ? { ...repo, commits: 8 } : repo)),
+    };
+
+    await within(panel).findByRole("link", { name: "pull request #2879" }, { timeout: 4000 });
+    expect(sent.find((call) => call.path === "/api/changes")?.body).toEqual({
+      repo: "tiny",
+      query: "which change fixed it",
+      mode: "rerank",
+      limit: 10,
+    });
+  });
+
+  it("says why the history could not be read, and can try again", async () => {
+    const sent = serve({ "/api/repositories/tiny/history": { refused: "The clone of tiny is gone." } });
     render(<App />);
     const user = userEvent.setup();
     await user.selectOptions(await screen.findByRole("combobox", { name: "Repository" }), "tiny");
     await user.click(screen.getByRole("tab", { name: "History" }));
+    const panel = screen.getByRole("tabpanel", { name: "History" });
 
-    expect(screen.getByText(/No history is stored for this repository/)).toBeTruthy();
+    expect((await within(panel).findByRole("alert")).textContent).toContain("The clone of tiny is gone.");
+    await user.click(within(panel).getByRole("button", { name: "Try again" }));
+
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
   });
 
-  it("explains what to do when nothing is indexed", async () => {
+  it("shows a commit with its pull request, the issues it names and a link to it", async () => {
+    const [commit] = CHANGES.commits;
+    const rich = {
+      ...commit!,
+      pr_title: "Add the proxy parameter",
+      url: "https://github.com/encode/httpx/commit/f8981f3d12",
+      issues: [
+        { number: 2800, title: "proxies is confusing", url: "https://github.com/encode/httpx/issues/2800", state: "closed", is_pull_request: false },
+      ],
+    };
+    const sent = serve({ "/api/changes": { ...CHANGES, commits: [rich] } });
+    render(<App />);
+    const { user, panel } = await open("History");
+
+    await user.type(within(panel).getByRole("textbox"), "Client.send");
+    await user.click(within(panel).getByRole("button", { name: "Find the change" }));
+
+    expect(await within(panel).findByText("Pull request: Add the proxy parameter")).toBeTruthy();
+    expect(within(panel).getByRole("heading", { name: /Pull requests and issues/ }).textContent).toContain("(2)");
+    expect(within(panel).getAllByRole("link", { name: "#2800" })[0]?.getAttribute("href")).toBe(
+      "https://github.com/encode/httpx/issues/2800",
+    );
+    expect(within(panel).getByRole("link", { name: "f8981f3d12" }).getAttribute("href")).toBe(rich.url);
+    expect((sent[0]?.body as { limit: number }).limit).toBe(50); // a name lists all it can
+  });
+
+  it("names the search modes in plain words and says what each one does", async () => {
+    serve({});
+    render(<App />);
+    const { user, panel } = await open("Search");
+    const mode = within(panel).getByRole("combobox", { name: "Mode" });
+
+    expect(within(mode).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Smart (recommended)",
+      "Fast",
+      "By meaning",
+      "By keywords",
+      "By exact name",
+    ]);
+    expect(within(panel).getByText(/then rereads the best results/)).toBeTruthy();
+    await user.selectOptions(mode, "symbol");
+    expect(within(panel).getByText(/by its name, such as Client\.send/)).toBeTruthy();
+  });
+
+  it("offers Smart when a sentence was searched for as an exact name", async () => {
+    const sent = serve({ "/api/search": { ...SEARCH, results: [] } });
+    render(<App />);
+    const { user, panel } = await open("Search");
+
+    await user.selectOptions(within(panel).getByRole("combobox", { name: "Mode" }), "symbol");
+    await user.type(within(panel).getByRole("textbox"), "how are redirects followed");
+    await user.click(within(panel).getByRole("button", { name: "Search" }));
+    await user.click(await within(panel).findByRole("button", { name: "Search it with Smart" }));
+
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.body).toEqual({ repo: "httpx", query: "how are redirects followed", mode: "rerank", limit: 10 });
+    expect(within(panel).getByRole("combobox", { name: "Mode" })).toHaveProperty("value", "rerank");
+  });
+
+  it("adds a repository from the page, shows how it goes and opens it when ready", async () => {
+    const adding = job({ kind: "add", repo: "flask", state: "running", stage: "embedding code", done: 64, total: 128 });
+    const live: { jobs: Job[]; info?: Info } = { jobs: [] };
+    const sent = serve({ "/api/repositories": adding }, INFO, live);
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add a repository" }));
+    const form = screen.getByRole("form", { name: "Add a repository" });
+    live.jobs = [adding];
+
+    await user.type(within(form).getByRole("textbox", { name: "Its address" }), "https://github.com/pallets/flask");
+    await user.click(within(form).getByRole("button", { name: "Add" }));
+
+    const card = await screen.findByRole("region", { name: "Adding flask" });
+    expect(card.textContent).toContain("embedding code · 64 of 128");
+    expect(within(card).getByRole("progressbar")).toBeTruthy();
+    expect(sent).toEqual([
+      { path: "/api/repositories", body: { url: "https://github.com/pallets/flask", name: null } },
+    ]);
+
+    live.jobs = [{ ...adding, state: "done", message: "Indexed 83 files." }];
+    live.info = {
+      ...INFO,
+      repositories: [...INFO.repositories, { name: "flask", commit: "c".repeat(40), files: 83, chunks: 900, commits: 5000 }],
+    };
+
+    await vi.waitFor(
+      () => expect(screen.getByRole("combobox", { name: "Repository" })).toHaveProperty("value", "flask"),
+      { timeout: 4000 },
+    );
+    expect(screen.getByRole("region", { name: "Adding flask" }).textContent).toContain("Indexed 83 files.");
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("region", { name: "Adding flask" })).toBeNull();
+  });
+
+  it("says why a repository cannot be added and keeps what was typed", async () => {
+    serve({ "/api/repositories": { refused: "Only https addresses can be added." } });
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add a repository" }));
+    const form = screen.getByRole("form", { name: "Add a repository" });
+
+    await user.type(within(form).getByRole("textbox", { name: "Its address" }), "git@github.com:a/b.git");
+    await user.click(within(form).getByRole("button", { name: "Add" }));
+
+    expect((await within(form).findByRole("alert")).textContent).toBe("Only https addresses can be added.");
+    expect(within(form).getByRole("textbox", { name: "Its address" })).toHaveProperty("value", "git@github.com:a/b.git");
+  });
+
+  it("asks before removing a repository", async () => {
+    const removing = job({ kind: "remove", repo: "httpx", state: "running" });
+    const live: { jobs: Job[] } = { jobs: [] };
+    const sent = serve({ "/api/repositories/httpx": removing }, INFO, live);
+    render(<App />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(sent).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Keep it" }));
+    expect(sent).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    live.jobs = [removing];
+    await user.click(screen.getByRole("button", { name: "Yes, remove it" }));
+
+    expect(await screen.findByRole("region", { name: "Removing httpx" })).toBeTruthy();
+    expect(sent).toEqual([{ path: "/api/repositories/httpx", body: undefined }]);
+  });
+
+  it("updates a repository, and allows nothing else on it while that runs", async () => {
+    const updating = job({ kind: "update", repo: "httpx", state: "running", stage: "downloading new commits" });
+    const live: { jobs: Job[] } = { jobs: [] };
+    const sent = serve({ "/api/repositories/httpx/update": updating }, INFO, live);
+    render(<App />);
+    const user = userEvent.setup();
+    live.jobs = [updating];
+
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+
+    expect(await screen.findByRole("region", { name: "Updating httpx" })).toBeTruthy();
+    expect(sent).toEqual([{ path: "/api/repositories/httpx/update", body: {} }]);
+    expect(screen.getByRole("button", { name: "Update" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Remove" })).toHaveProperty("disabled", true);
+  });
+
+  it("offers to add a repository when nothing is indexed", async () => {
     serve({}, { ...INFO, repositories: [] });
     render(<App />);
 
     expect(await screen.findByText(/Nothing is indexed yet/)).toBeTruthy();
+    expect(screen.getByRole("form", { name: "Add a repository" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Search" })).toBeNull();
   });
 
   it("shows an error when the server cannot say what is indexed", async () => {

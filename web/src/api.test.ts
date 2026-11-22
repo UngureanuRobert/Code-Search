@@ -48,6 +48,29 @@ describe("the API client", () => {
     expect(error.status).toBe(404);
   });
 
+  it("adds, updates, reads and removes a repository at the right addresses", async () => {
+    const fetchMock = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(async () =>
+      reply(202, { id: "1" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.addRepository({ url: "https://github.com/pallets/flask", name: "  " });
+    await api.updateRepository("flask");
+    await api.readHistory("flask");
+    await api.removeRepository("flask");
+
+    expect(fetchMock.mock.calls.map(([path, init]) => [init?.method, path])).toEqual([
+      ["POST", "/api/repositories"],
+      ["POST", "/api/repositories/flask/update"],
+      ["POST", "/api/repositories/flask/history"],
+      ["DELETE", "/api/repositories/flask"],
+    ]);
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
+      url: "https://github.com/pallets/flask",
+      name: null,
+    });
+  });
+
   it("does not show a validation error's internals", async () => {
     const detail = [{ loc: ["body", "query"], msg: "String should have at least 1 character" }];
     vi.stubGlobal("fetch", async () => reply(422, { detail }));

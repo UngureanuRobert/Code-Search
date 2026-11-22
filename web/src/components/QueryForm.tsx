@@ -2,12 +2,32 @@ import type { FormEvent, ReactNode } from "react";
 
 import type { Mode } from "../api";
 
-const MODES: Array<{ value: Mode; label: string }> = [
-  { value: "rerank", label: "Combined + reranker (best, slow on a CPU)" },
-  { value: "hybrid", label: "Combined" },
-  { value: "semantic", label: "By meaning" },
-  { value: "keyword", label: "By keywords" },
-  { value: "symbol", label: "By name" },
+const MODES: Array<{ value: Mode; label: string; description: string }> = [
+  {
+    value: "rerank",
+    label: "Smart (recommended)",
+    description: "Looks by name, by words and by meaning, then rereads the best results to rank them.",
+  },
+  {
+    value: "hybrid",
+    label: "Fast",
+    description: "Looks by name, by words and by meaning, without rereading the results.",
+  },
+  {
+    value: "semantic",
+    label: "By meaning",
+    description: "Finds what you describe, even when it is written in other words.",
+  },
+  {
+    value: "keyword",
+    label: "By keywords",
+    description: "Finds the exact words you typed.",
+  },
+  {
+    value: "symbol",
+    label: "By exact name",
+    description: "Finds a function or a class by its name, such as Client.send.",
+  },
 ];
 
 interface Props {
@@ -24,6 +44,8 @@ interface Props {
   onModeChange?: (mode: Mode) => void;
   /** Queries to try: clicking one fills the field. */
   examples?: string[];
+  /** The main thing on the page: a bigger search bar. */
+  large?: boolean;
   children?: ReactNode;
 }
 
@@ -34,7 +56,7 @@ export function QueryForm(props: Props) {
     if (props.value.trim() && !props.busy && !props.disabled) props.onSubmit();
   };
   return (
-    <form className="query" onSubmit={submit}>
+    <form className={props.large ? "query large" : "query"} onSubmit={submit}>
       <label>
         <span>{props.label}</span>
         <input
@@ -67,7 +89,12 @@ export function QueryForm(props: Props) {
           {props.busy ? "Working…" : props.submitText}
         </button>
       </div>
-      {props.examples && (
+      {props.mode && (
+        <p className="muted hint mode-hint">
+          {MODES.find((mode) => mode.value === props.mode)?.description}
+        </p>
+      )}
+      {props.examples && props.examples.length > 0 && (
         <p className="examples">
           Try:{" "}
           {props.examples.map((example) => (

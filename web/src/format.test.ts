@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 
+import type { Job } from "./api";
 import {
   formatCost,
   formatDate,
   formatMs,
   groupBy,
+  isActive,
+  jobPercent,
+  jobStage,
+  jobTitle,
+  looksLikeASentence,
+  modelLabel,
   numberedLines,
   shortSha,
   splitAnswer,
@@ -150,5 +157,60 @@ describe("groupBy", () => {
       [1, ["a", "c"]],
       [2, ["b"]],
     ]);
+  });
+});
+
+describe("the name of a model", () => {
+  it("is written as people write it", () => {
+    expect(modelLabel("qwen2.5-coder:3b")).toBe("Qwen2.5-Coder 3B");
+    expect(modelLabel("qwen3.5:4b")).toBe("Qwen3.5 4B");
+    expect(modelLabel("claude-opus-5-5")).toBe("Claude Opus 5.5");
+    expect(modelLabel("claude-sonnet-4-5-20250929")).toBe("Claude Sonnet 4.5");
+  });
+
+  it("stays as it is when it has no known form", () => {
+    expect(modelLabel("hf.co/acme/model:Q4_K_M")).toBe("hf.co/acme/model:Q4_K_M");
+  });
+});
+
+describe("how far along a job is", () => {
+  const job: Job = {
+    id: "1",
+    kind: "add",
+    repo: "flask",
+    state: "running",
+    stage: "embedding code",
+    done: 1200,
+    total: 4800,
+    message: null,
+    created_at: "2026-11-18T10:00:00Z",
+    started_at: null,
+    finished_at: null,
+  };
+
+  it("is told with its stage, its count and a percentage", () => {
+    expect(jobTitle(job)).toBe("Adding flask");
+    expect(jobPercent(job)).toBe(25);
+    expect(jobStage(job)).toBe("embedding code · 1,200 of 4,800");
+    expect(isActive(job)).toBe(true);
+  });
+
+  it("has no percentage while the size of the stage is not known", () => {
+    const unsized = { ...job, total: null, done: 300 };
+    expect(jobPercent(unsized)).toBeNull();
+    expect(jobStage(unsized)).toBe("embedding code · 300");
+  });
+
+  it("says when it is waiting, and is over once done or failed", () => {
+    expect(jobStage({ ...job, state: "queued" })).toMatch(/waiting/);
+    expect(isActive({ ...job, state: "done" })).toBe(false);
+    expect(isActive({ ...job, state: "failed" })).toBe(false);
+  });
+});
+
+describe("a query", () => {
+  it("reads as a sentence when it has a space inside", () => {
+    expect(looksLikeASentence("how are redirects followed")).toBe(true);
+    expect(looksLikeASentence("  Client.send ")).toBe(false);
   });
 });

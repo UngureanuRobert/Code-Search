@@ -1,4 +1,4 @@
-# codesearch
+# Code Search
 
 Search and question answering over git repositories that treats code as code:
 it indexes functions, classes and imports rather than windows of text, combines
@@ -7,7 +7,8 @@ exact and semantic search, and cites `file:line` at a pinned commit.
 > **Status.** Everything in the [roadmap](#roadmap) is built and measured:
 > indexing (incremental, driven by a webhook), search, answers with checked
 > citations, impact analysis, history (commits, pull requests, issues) and a
-> web page over all of it. The numbers below come from one small repository
+> web page over all of it, where repositories are added, updated and removed.
+> The numbers below come from one small repository
 > and a laptop CPU, and each section says what they do not show.
 
 ![The search tab: a question, the time each stage took, and the results](docs/images/search.jpg)
@@ -20,14 +21,26 @@ PostgreSQL, Qdrant, Redis, the API with the web page, and the background
 worker. Docker needs about 5 GB of memory, most of it for the two models.
 
 ```console
-$ git clone https://github.com/pallets/itsdangerous repos/itsdangerous   # any repository; this one is small
 $ docker compose --profile app up -d --build
+```
+
+Then open <http://127.0.0.1:8000>, choose **Add a repository** and paste its
+address, such as `https://github.com/pallets/itsdangerous`. The page clones it,
+indexes its code, reads its history and shows how far along it is. The first
+build downloads PyTorch (the image is 2.4 GB), and the first index downloads
+the embedding model.
+
+If another program uses port 8000 on this machine, `localhost:8000` can reach
+that program instead. `codesearch serve` says so when it starts; the address
+it prints, with `127.0.0.1`, is always this application.
+
+The same from the command line, with a repository already cloned:
+
+```console
+$ git clone https://github.com/pallets/itsdangerous repos/itsdangerous
 $ docker compose exec api codesearch index /repos/itsdangerous --repo itsdangerous
 $ docker compose exec api codesearch history /repos/itsdangerous --repo itsdangerous
 ```
-
-Then open <http://127.0.0.1:8000>. The first build downloads PyTorch (the
-image is 2.4 GB), and the first index downloads the embedding model.
 
 `dev/from-zero.sh` does exactly this from an empty directory, with only what
 is committed, and then asks the running application one question of each
@@ -65,13 +78,22 @@ do.
 
 ### The page
 
+**Repositories** are managed on the page. *Add a repository* takes an https
+address; *Update* fetches what is new and indexes it; *Remove* asks first, then
+deletes the index, the history and the clone. Each is a job with a progress
+bar, and the other repositories can be searched while it runs. Clones contain
+git's data only, no checked-out files: everything is read from there.
+
+**Search** has five modes, named for what they do: *Smart* (recommended) looks
+by name, by words and by meaning and rereads the best results to rank them;
+*Fast* does the same without rereading; *By meaning*, *By keywords* and *By
+exact name* are each of the three alone.
+
 ![The ask tab: an answer whose citations link to the sources below it](docs/images/ask.jpg)
 
 **Ask**: the model answers from the eight best search results, and each `[n]`
-links to the source it cites. The bar shows where the 45 seconds of this first
-question went: 26 s loading the models, 13 s reranking, 6 s for the model's
-answer. The picture was taken with the paid model; with the free one that
-last part takes about a minute on a laptop without a GPU. That minute is not
+links to the source it cites. With the free model an answer takes about a
+minute on a laptop without a GPU. That minute is not
 spent looking at a spinner: each stage appears as it ends, then the sources,
 then the answer a claim at a time as the model writes it, and the checked
 answer replaces it when it is complete (`/api/ask/stream`, server-sent events;
@@ -80,11 +102,17 @@ answer replaces it when it is complete (`/api/ask/stream`, server-sent events;
 | | |
 |---|---|
 | ![Impact](docs/images/impact.jpg) | ![History](docs/images/history.jpg) |
-| **Impact**: what depends on a definition, by distance, with how each link was found. | **History**: the commits behind a change, their pull request, and the definitions they changed. |
+| **Impact**: what depends on a definition, by distance, with how each link was found. | **History**: ask which change did something; the pull requests, issues and commits behind it, and the definitions they changed. |
+
+The History tab needs no command: the first time it is opened for a repository
+its history is read, and a search typed meanwhile runs as soon as that is done.
 
 ### From the command line
 
 ```console
+$ codesearch add https://github.com/pallets/flask   # clone, index, read the history
+$ codesearch update flask                           # fetch what is new
+$ codesearch remove flask                           # asks first
 $ codesearch search "how are redirects followed" --repo httpx
 $ codesearch ask "How does the client pick a transport for a request?" --repo httpx
 $ codesearch impact Client.send --repo httpx
@@ -699,6 +727,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 12 | Running on a rented GPU: device setting, GPU build of PyTorch, an install script for a machine without Docker, a step-by-step guide | done, except on a real GPU |
 | 13 | Following calls: the calls a question asks about are among the sources of its answer. Answers from a free model on the machine itself, measured against the paid one | done; a larger free model on a GPU not measured |
 | 14 | Ready for use by more than one person: requests wait only for the models, not for each other; answers shown as they are written; failures that pass by themselves retried; faults found in a review fixed | done; see below |
+| 15 | A product name that says what it is (Code Search). Repositories added, updated and removed from the page, with progress; history read by itself on first use; commits shown with their pull requests and issues; search modes named in plain words; examples made from each repository | done |
 
 Phase 14 fixed what a review of the whole code found, each with a test:
 
@@ -811,6 +840,7 @@ src/codesearch/
   answering.py    answers from retrieved sources, with checked citations
   llm.py          the model that writes an answer: Claude, or one served by Ollama
   evaluation.py   benchmarks: questions, hit rules, Recall@K, MRR
+  repositories.py add, update and remove repositories, as background jobs
   service.py      what the application can do, behind one object
   timing.py       how long each stage of a request took
   api.py          HTTP API: the calls the page makes, health, the GitHub webhook
