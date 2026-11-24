@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import Connection, Engine, create_engine, text
 
@@ -212,6 +212,12 @@ def load_graph_inputs(connection: Connection, snapshot_id: int) -> dict[str, dic
         for row in connection.execute(text(query), {"snapshot": snapshot_id}):
             entry = by_path.setdefault(row.path, {name: [] for name in queries})
             entry[table].append(row._asdict())
+    # An empty `__init__.py` has nothing in those tables, and still makes a package.
+    python_files = text(
+        "SELECT path FROM files WHERE snapshot_id = :snapshot AND lower(path) ~ '[.]pyi?$'"
+    )
+    for row in connection.execute(python_files, {"snapshot": snapshot_id}):
+        by_path.setdefault(row.path, {name: [] for name in queries})
     return by_path
 
 
@@ -432,19 +438,67 @@ def find_definitions(connection: Connection, snapshot_id: int, name: str) -> lis
             """
             WITH picked AS (
                 SELECT path, qualname FROM symbols
-                WHERE snapshot_id = :snapshot AND kind <> 'variable'
+                WHERE snapshot_id = :snapshot
                   AND (fullname = :name OR right(fullname, length(:name) + 1) = '.' || :name)
+                  -- A variable counts where something calls it: `hookspec = Marker(...)`.
+                  AND (kind <> 'variable' OR EXISTS (
+                      SELECT 1 FROM edges e
+                      WHERE e.snapshot_id = symbols.snapshot_id
+                        AND e.target_path = symbols.path
+                        AND e.target_qualname = symbols.qualname))
             )
             SELECT DISTINCT s.path, s.qualname FROM symbols s JOIN picked p ON s.path = p.path
-            WHERE s.snapshot_id = :snapshot AND s.kind <> 'variable'
+            WHERE s.snapshot_id = :snapshot
               AND (s.qualname = p.qualname
-                   OR left(s.qualname, length(p.qualname) + 1) = p.qualname || '.')
+                   OR (s.kind <> 'variable'
+                       AND left(s.qualname, length(p.qualname) + 1) = p.qualname || '.'))
             ORDER BY s.path, s.qualname
             """
         ),
         {"snapshot": snapshot_id, "name": name},
     )
     return [(row.path, row.qualname) for row in result]
+
+
+def defined_outside_tests(connection: Connection, snapshot_id: int, name: str) -> bool:
+    """Whether a dotted or bare name is that of a definition in the code, not in its tests."""
+    return bool(
+        connection.execute(
+            text(
+                f"""
+                SELECT EXISTS (
+                    SELECT 1 FROM symbols
+                    WHERE snapshot_id = :snapshot AND kind <> 'variable'
+                      AND (fullname = :name OR right(fullname, length(:name) + 1) = '.' || :name)
+                      AND NOT {is_test_path_sql("path")}
+                )
+                """
+            ),
+            {"snapshot": snapshot_id, "name": name},
+        ).scalar_one()
+    )
+
+
+def testing_vocabulary(connection: Connection, snapshot_id: int) -> tuple[int, int]:
+    """How many definitions the code has outside its tests, and how many are named for testing.
+
+    `runtest`, `TestReport`, `getfixturedefs`; not `latest` or `contest`.
+    """
+    row = connection.execute(
+        text(
+            f"""
+            SELECT count(*) AS total,
+                   count(*) FILTER (
+                       WHERE name ~ '(^|_)(py|run|unit)?tests?(_|$)|Test|[Ff]ixture'
+                   ) AS named
+            FROM symbols
+            WHERE snapshot_id = :snapshot AND kind <> 'variable'
+              AND NOT {is_test_path_sql("path")}
+            """
+        ),
+        {"snapshot": snapshot_id},
+    ).one()
+    return int(row.total), int(row.named)
 
 
 def chunks_at(
@@ -632,9 +686,24 @@ def issue_titles(connection: Connection, repo: str) -> dict[int, str]:
     return {row.number: row.title for row in result}
 
 
+# The number in a commit's subject is not always a pull request of this repository.
+# `Fix it (#12)` can name an issue. `Merge pull request #1 from someone/branch` can
+# come from a fork, where the numbering is its own: this repository's #1 is then
+# something else. What tells them apart is the date: no commit is made for a number
+# after it was closed, and a merge happens while its pull request is open.
+_IN_ITS_TIME = (
+    "(c.authored_at <= COALESCE(i.closed_at, 'infinity') + interval '1 day' "
+    "AND (NOT starts_with(c.subject, 'Merge pull request #') "
+    "OR c.authored_at >= i.created_at - interval '1 day'))"
+)
+_IS_ITS_PULL_REQUEST = f"(i.is_pull_request AND {_IN_ITS_TIME})"
 _COMMIT_COLUMNS = (
-    "c.sha, c.position, c.authored_at, c.author, c.subject, c.body, c.pr_number, c.search_text, "
-    "i.title AS pr_title, i.body AS pr_body, i.url AS pr_url "
+    "c.sha, c.position, c.authored_at, c.author, c.subject, c.body, c.search_text, "
+    f"(i.number IS NOT NULL AND NOT {_IN_ITS_TIME}) AS number_from_elsewhere, "
+    f"CASE WHEN i.number IS NULL OR {_IS_ITS_PULL_REQUEST} THEN c.pr_number END AS pr_number, "
+    f"CASE WHEN {_IS_ITS_PULL_REQUEST} THEN i.title END AS pr_title, "
+    f"CASE WHEN {_IS_ITS_PULL_REQUEST} THEN i.body END AS pr_body, "
+    f"CASE WHEN {_IS_ITS_PULL_REQUEST} THEN i.url END AS pr_url "
     "FROM commits c LEFT JOIN issues i ON i.repo = c.repo AND i.number = c.pr_number"
 )
 
@@ -794,6 +863,65 @@ def delete_repository(connection: Connection, repo: str) -> None:
         "DELETE FROM histories WHERE repo = :repo",
     ):
         connection.execute(text(statement), {"repo": repo})
+
+
+# --- How many documents of a repository hold each search term --------------------------
+
+TermKind = Literal["code", "history"]
+# Per kind: the table of counts, its owner column, the owner's table and its key.
+_TERM_TABLES: dict[TermKind, tuple[str, str, str, str]] = {
+    "code": ("code_terms", "snapshot_id", "snapshots", "id"),
+    "history": ("history_terms", "repo", "histories", "repo"),
+}
+
+
+def term_counts(
+    connection: Connection, kind: TermKind, owner: int | str, terms: Sequence[int]
+) -> tuple[int, dict[int, int]] | None:
+    """How many documents there are and how many hold each term; None if not counted yet."""
+    table, column, parent, key = _TERM_TABLES[kind]
+    total = connection.execute(
+        text(f"SELECT term_documents FROM {parent} WHERE {key} = :owner"), {"owner": owner}
+    ).scalar()
+    if total is None:
+        return None
+    rows = connection.execute(
+        text(f"SELECT term, documents FROM {table} WHERE {column} = :owner AND term = ANY(:terms)"),
+        {"owner": owner, "terms": list(terms)},
+    )
+    return int(total), {row.term: row.documents for row in rows}
+
+
+def replace_term_counts(
+    connection: Connection,
+    kind: TermKind,
+    owner: int | str,
+    total: int,
+    counts: Mapping[int, int],
+) -> None:
+    table, column, parent, key = _TERM_TABLES[kind]
+    # First, because it locks the owner: two runs counting at once take turns.
+    updated = connection.execute(
+        text(f"UPDATE {parent} SET term_documents = :total WHERE {key} = :owner"),
+        {"owner": owner, "total": total},
+    )
+    if not updated.rowcount:
+        return  # removed in the meantime
+    connection.execute(text(f"DELETE FROM {table} WHERE {column} = :owner"), {"owner": owner})
+    if counts:
+        connection.execute(
+            text(f"INSERT INTO {table} ({column}, term, documents) VALUES (:owner, :term, :count)"),
+            [{"owner": owner, "term": term, "count": n} for term, n in counts.items()],
+        )
+
+
+def forget_term_counts(connection: Connection, kind: TermKind, owner: int | str) -> None:
+    """Have the terms counted again the next time the repository is searched."""
+    table, column, parent, key = _TERM_TABLES[kind]
+    connection.execute(
+        text(f"UPDATE {parent} SET term_documents = NULL WHERE {key} = :owner"), {"owner": owner}
+    )
+    connection.execute(text(f"DELETE FROM {table} WHERE {column} = :owner"), {"owner": owner})
 
 
 # --- Examples a page can offer, worked out from what is stored -------------------------

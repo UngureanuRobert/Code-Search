@@ -17,7 +17,9 @@ import re
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from typing import Annotated, Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 import anyio
 from fastapi import FastAPI, HTTPException, Request, Response, status
@@ -25,7 +27,8 @@ from fastapi import Path as PathPart
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
-from starlette.types import Scope
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from codesearch import __version__
 from codesearch.answering import Claim
@@ -39,7 +42,6 @@ from codesearch.repositories import (
     RepositoryError,
     RepositoryExistsError,
 )
-from codesearch.search import wants_code_only
 from codesearch.service import (
     AnswerError,
     AnswerResult,
@@ -109,6 +111,7 @@ class Backend(Protocol):
     def search(
         self, repo: str, query: str, mode: Mode = ..., limit: int = ...
     ) -> tuple[list[CodeResult], Stages]: ...
+    def leaves_tests_out(self, repo: str, query: str, mode: Mode) -> bool: ...
     def ask(
         self,
         repo: str,
@@ -432,6 +435,73 @@ def _error_event(error: Exception) -> tuple[int, dict[str, str]]:
     return code, {"detail": str(error)}
 
 
+def _is_loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _from_another_site(scope: Scope) -> bool:
+    """Whether a request to the API was made by a web page that is not this application.
+
+    The server listens on this machine, and any site open in a browser on it can
+    send requests here. Two ways of doing that are refused. A form or a script
+    of another site can start a job without being able to read the reply. And a
+    site can point its own name at 127.0.0.1, which makes this server look like
+    its own to the browser: such a request comes from this machine with a name
+    that is not this machine's. A proxy in front says who it forwards for.
+    """
+    headers = Headers(scope=scope)
+    named = headers.get("host", "")
+    host = urlsplit(f"//{named}").hostname
+    client = scope["client"][0] if scope.get("client") else None
+    if (
+        named
+        and _is_loopback(client)
+        and not _is_loopback(host)
+        and ("x-forwarded-for" not in headers)
+    ):
+        return True
+    if scope["method"] in ("GET", "HEAD", "OPTIONS"):
+        return False
+    origin = headers.get("origin")
+    if origin is None:
+        return headers.get("sec-fetch-site") == "cross-site"
+    parts = urlsplit(origin)
+    if parts.netloc.lower() == named.lower():
+        return False
+    return not (_is_loopback(parts.hostname) and _is_loopback(host))  # `npm run dev` proxies
+
+
+class _OwnPageOnly:
+    """Refuses API requests from other sites. Not a BaseHTTPMiddleware: it would buffer streams."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["path"].startswith("/api/")
+            and _from_another_site(scope)
+        ):
+            refused = JSONResponse(
+                {
+                    "detail": "Requests from another site are refused. "
+                    "Open the page at the address `codesearch serve` prints."
+                },
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+            await refused(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def _enqueue_with_celery(repo_name: str, commit: str, branch: str) -> str:
     # Imported on first use: the web process should not connect to the queue
     # at import time, and most requests never need it.
@@ -452,6 +522,7 @@ def create_app(
     can run without any service.
     """
     app = FastAPI(title="Code Search", version=__version__)
+    app.add_middleware(_OwnPageOnly)
     created: list[Backend] = []
 
     def service() -> Backend:
@@ -512,12 +583,14 @@ def create_app(
     @app.post("/api/search")
     def search(request: SearchRequest) -> SearchResponse:
         """Search the code of an indexed repository."""
-        results, stages = service().search(request.repo, request.query, request.mode, request.limit)
+        current = service()
+        results, stages = current.search(request.repo, request.query, request.mode, request.limit)
         return SearchResponse.model_validate(
             {
                 "results": [_code_hit(result) for result in results],
-                "tests_left_out": request.mode in ("hybrid", "rerank")
-                and wants_code_only(request.query),
+                "tests_left_out": current.leaves_tests_out(
+                    request.repo, request.query, request.mode
+                ),
                 **_timed(stages),
             }
         )

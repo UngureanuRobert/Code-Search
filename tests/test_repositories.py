@@ -20,7 +20,7 @@ from sqlalchemy import text
 
 from codesearch import repositories, store
 from codesearch.config import get_settings
-from codesearch.gitrepo import GitError
+from codesearch.gitrepo import GitError, GitRepo, git_environment
 from codesearch.indexer import Progress, index_repository
 from codesearch.repositories import (
     Context,
@@ -34,6 +34,7 @@ from codesearch.repositories import (
     clean_url,
     name_from_url,
 )
+from codesearch.service import Service
 from conftest import CountingEmbedder, RepoBuilder, require_services
 
 integration = pytest.mark.integration
@@ -449,3 +450,171 @@ def test_nothing_is_done_for_a_repository_that_is_not_indexed(place: Place) -> N
         with pytest.raises(NotIndexedError, match="is not indexed"):
             start(place.name)
     assert jobs.recent() == []
+
+
+def test_git_never_waits_for_someone_to_log_in() -> None:
+    environment = git_environment()
+
+    assert environment["GIT_TERMINAL_PROMPT"] == "0"
+    assert environment["GCM_INTERACTIVE"] == "never"  # the login window of Windows
+    assert int(environment["GIT_HTTP_LOW_SPEED_TIME"]) > 0
+
+
+def test_a_second_address_under_a_name_being_added_is_refused() -> None:
+    jobs = jobs_alone()
+    go = threading.Event()
+    first = jobs._submit("add", "demo", lambda progress: str(go.wait(5)), address="https://a/b")
+
+    same = jobs._submit("add", "demo", lambda progress: "never run", address="https://a/b")
+    with pytest.raises(JobConflictError):
+        jobs._submit("add", "demo", lambda progress: "never run", address="https://c/d")
+
+    assert same.id == first.id
+    go.set()
+    jobs.wait(first.id, timeout=5)
+
+
+def test_a_plain_folder_inside_a_repository_is_not_its_clone(repo: RepoBuilder) -> None:
+    repo.commit({"a.py": "x = 1\n"})
+    repo.git("remote", "add", "origin", "https://github.com/acme/outer")
+    inner = repo.root / "sub"
+    inner.mkdir()
+
+    assert not repositories._is_clone_of(inner, "https://github.com/acme/outer")
+    assert repositories._is_clone_of(repo.root, "https://github.com/acme/outer")
+
+
+@integration
+def test_removing_one_of_two_repositories_indexed_from_a_clone_keeps_the_clone(
+    place: Place,
+) -> None:
+    url, name, target = repositories.prepare_add(place.context, place.url)
+    repositories.add(place.context, url, name, target, lambda *_: None)
+    second = f"{name}-b"
+    index_repository(
+        target,
+        "HEAD",
+        second,
+        embedder=place.embedder,
+        engine=place.context.engine,
+        qdrant=place.context.qdrant,
+        collection=place.context.settings.qdrant_collection,
+    )
+    try:
+        message = repositories.remove(place.context, name, lambda *_: None)
+
+        assert (target / ".git").is_dir()
+        assert second in message
+        assert "stays" in message
+        repositories.remove(place.context, second, lambda *_: None)
+        assert not target.exists()  # the last one to use it takes it along
+    finally:
+        with place.context.engine.begin() as connection:
+            connection.execute(text("DELETE FROM snapshots WHERE repo = :r"), {"r": second})
+
+
+@integration
+def test_an_update_survives_a_tag_moved_on_the_remote(place: Place) -> None:
+    place.source.git("tag", "v1")
+    url, name, target = repositories.prepare_add(place.context, place.url)
+    repositories.add(place.context, url, name, target, lambda *_: None)
+    newer = place.source.commit({"shop.py": SHOP + "\nLIMIT = 1\n"}, "Add a limit")
+    place.source.git("tag", "-f", "v1")
+
+    repositories.update(place.context, name, lambda *_: None)
+
+    snapshot = snapshot_of(place)
+    assert snapshot is not None
+    assert snapshot.commit_sha == newer
+    assert GitRepo(target).resolve("refs/tags/v1") == newer
+
+
+@integration
+def test_an_update_follows_a_default_branch_that_was_renamed(place: Place) -> None:
+    url, name, target = repositories.prepare_add(place.context, place.url)
+    repositories.add(place.context, url, name, target, lambda *_: None)
+    place.source.git("branch", "-m", "main", "trunk")
+    newer = place.source.commit({"shop.py": SHOP + "\nLIMIT = 2\n"}, "On the new branch")
+
+    repositories.update(place.context, name, lambda *_: None)
+
+    snapshot = snapshot_of(place)
+    assert snapshot is not None
+    assert snapshot.commit_sha == newer
+
+
+@integration
+def test_a_project_moved_to_another_folder_still_finds_its_clones(place: Place) -> None:
+    url, name, target = repositories.prepare_add(place.context, place.url)
+    repositories.add(place.context, url, name, target, lambda *_: None)
+    with place.context.engine.begin() as connection:
+        connection.execute(
+            text("UPDATE snapshots SET source_path = :path WHERE repo = :repo"),
+            {"path": str(place.repos_dir.parent / "gone" / name), "repo": name},
+        )
+
+    repositories.read_history(place.context, name, lambda *_: None)
+    message = repositories.remove(place.context, name, lambda *_: None)
+
+    assert message.endswith("its index, its history and its clone.")
+    assert not target.exists()
+
+
+@integration
+def test_impact_reaches_across_a_src_layout_with_an_empty_init_and_an_alias(place: Place) -> None:
+    place.source.commit(
+        {
+            "src/tool/__init__.py": "",
+            "src/tool/errors.py": (
+                "class Maker:\n    def call(self):\n        return 1\n\n"
+                "_maker = Maker()\ncall = _maker.call\nhook = Maker()\n"
+            ),
+            "src/tool/user.py": (
+                "from tool.errors import call, hook\n\n"
+                "def uses_alias():\n    call()\n\ndef uses_variable():\n    hook()\n"
+            ),
+        },
+        "A package under src",
+    )
+    url, name, target = repositories.prepare_add(place.context, place.url)
+    repositories.add(place.context, url, name, target, lambda *_: None)
+    settings = place.context.settings.model_copy(
+        update={"answer_provider": "anthropic", "anthropic_api_key": None}
+    )
+    service = Service(
+        settings,
+        engine=place.context.engine,
+        qdrant=place.context.qdrant,
+        load_embedder=lambda model: place.embedder,
+    )
+
+    by_method, _ = service.impact(name, "Maker.call", 2)
+    by_alias, _ = service.impact(name, "call", 2)
+    by_variable, _ = service.impact(name, "hook", 2)
+
+    assert [item.qualname for item in by_method.dependents] == ["uses_alias"]
+    assert [item.qualname for item in by_alias.dependents] == ["uses_alias"]
+    assert [item.qualname for item in by_variable.dependents] == ["uses_variable"]
+
+
+@integration
+def test_the_link_of_a_commit_follows_a_repository_added_again(place: Place) -> None:
+    settings = place.context.settings.model_copy(
+        update={"answer_provider": "anthropic", "anthropic_api_key": None}
+    )
+    service = Service(
+        settings,
+        engine=place.context.engine,
+        qdrant=place.context.qdrant,
+        load_embedder=lambda model: place.embedder,
+    )
+    for owner in ("old", "new"):
+        url, name, target = repositories.prepare_add(place.context, place.url)
+        repositories.add(place.context, url, name, target, lambda *_: None)
+        GitRepo(target)._git("remote", "set-url", "origin", f"https://github.com/{owner}/shop")
+
+        found, _ = service.changes(name, "shop", "keyword")
+
+        assert found[0].url is not None
+        assert found[0].url.startswith(f"https://github.com/{owner}/shop/commit/")
+        repositories.remove(place.context, name, lambda *_: None)

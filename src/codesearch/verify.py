@@ -101,6 +101,8 @@ def repair_index(repo: str, engine: Engine, qdrant: QdrantClient, collection: st
         if paths:
             store.mark_pending(connection, snapshot.id, paths)
     _delete(qdrant, collection, found.orphans)
+    with engine.begin() as connection:
+        store.forget_term_counts(connection, "code", snapshot.id)
 
 
 def repair_history(repo: str, engine: Engine, qdrant: QdrantClient, collection: str) -> None:
@@ -118,6 +120,8 @@ def repair_history(repo: str, engine: Engine, qdrant: QdrantClient, collection: 
         if shas:
             store.clear_search_texts(connection, repo, shas)
     _delete(qdrant, collection, found.orphans)
+    with engine.begin() as connection:
+        store.forget_term_counts(connection, "history", repo)
 
 
 def _point_ids(

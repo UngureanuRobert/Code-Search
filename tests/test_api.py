@@ -23,6 +23,7 @@ from codesearch.repositories import (
     NotIndexedError,
     RepositoryExistsError,
 )
+from codesearch.search import wants_code_only
 from codesearch.service import (
     AnswerError,
     AnswerResult,
@@ -157,6 +158,9 @@ class FakeBackend:
         if repo == "missing":
             raise UnknownRepositoryError("'missing' is not indexed")
         return [RESULT], timed("classify", "keyword search")
+
+    def leaves_tests_out(self, repo: str, query: str, mode: Mode) -> bool:
+        return mode in ("hybrid", "rerank") and wants_code_only(query)
 
     def ask(
         self,
@@ -806,3 +810,54 @@ def test_a_stage_inside_another_is_not_counted_twice() -> None:
     assert times["load models"] >= 50
     assert times["embed question"] < times["load models"]  # its own 20 ms, not 70
     assert stages.total == pytest.approx(elapsed, abs=5)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Origin": "http://127.0.0.1.evil.example", "Host": "127.0.0.1:8000"},
+    ],
+)
+def test_a_page_of_another_site_cannot_start_a_job(
+    client: TestClient, backend: FakeBackend, headers: dict[str, str]
+) -> None:
+    for call in (
+        client.post("/api/repositories/httpx/update", headers=headers),
+        client.post("/api/repositories/httpx/history", headers=headers),
+        client.delete("/api/repositories/httpx", headers=headers),
+        client.post("/api/repositories", json={"url": "https://a.example/b"}, headers=headers),
+    ):
+        assert call.status_code == 403
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # a command-line client
+        {"Origin": "http://testserver"},
+        {"Origin": "http://localhost:5173", "Host": "127.0.0.1:8000"},  # npm run dev
+    ],
+)
+def test_the_page_itself_and_local_tools_are_let_through(
+    client: TestClient, backend: FakeBackend, headers: dict[str, str]
+) -> None:
+    answer = client.post("/api/repositories/httpx/update", headers=headers)
+
+    assert answer.status_code == 202
+    assert backend.calls == [("update", "httpx")]
+
+
+def test_a_site_that_points_its_name_at_this_machine_cannot_read_it(backend: FakeBackend) -> None:
+    local = TestClient(create_app({}, backend=backend), client=("127.0.0.1", 50000))
+
+    assert local.get("/api/info", headers={"Host": "evil.example:8000"}).status_code == 403
+    assert local.get("/api/info", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+    assert local.get("/api/info", headers={"Host": "localhost:8000"}).status_code == 200
+    assert local.get("/api/info", headers={"Host": "[::1]:8000"}).status_code == 200
+    proxied = {"Host": "code.example", "X-Forwarded-For": "203.0.113.7"}
+    assert local.get("/api/info", headers=proxied).status_code == 200
+    assert local.get("/health", headers={"Host": "evil.example"}).status_code == 200  # no data

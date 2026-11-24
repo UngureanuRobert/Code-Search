@@ -603,6 +603,28 @@ describe("the page", () => {
     expect(screen.getByRole("button", { name: "Remove" })).toHaveProperty("disabled", true);
   });
 
+  it("says so when the server restarts in the middle of a job", async () => {
+    const updating = job({ kind: "update", repo: "httpx", state: "running", stage: "embedding code", done: 1, total: 9 });
+    const live: { jobs: Job[] } = { jobs: [] };
+    serve({ "/api/repositories/httpx/update": updating }, INFO, live);
+    render(<App />);
+    const user = userEvent.setup();
+    live.jobs = [updating];
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await screen.findByRole("region", { name: "Updating httpx" });
+
+    live.jobs = []; // a server that started again remembers no job
+
+    await vi.waitFor(
+      () =>
+        expect(screen.getByRole("region", { name: "Updating httpx" }).textContent).toContain(
+          "The server was restarted",
+        ),
+      { timeout: 4000 },
+    );
+    expect(screen.getByRole("button", { name: "Update" })).toHaveProperty("disabled", false);
+  });
+
   it("offers to add a repository when nothing is indexed", async () => {
     serve({}, { ...INFO, repositories: [] });
     render(<App />);

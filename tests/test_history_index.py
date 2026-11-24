@@ -538,6 +538,46 @@ def test_pull_requests_and_issues_from_github_are_linked_to_commits(
     assert sorted(links) == sorted([(second, 7), (third, 7), (third, 3)])
 
 
+def test_a_number_in_a_subject_that_is_no_pull_request_here(
+    repo: RepoBuilder, sandbox: Sandbox
+) -> None:
+    repo.git("remote", "add", "origin", "https://github.com/acme/demo.git")
+    merged = repo.commit(
+        {"a.py": "def a():\n    return 1\n"}, "Merge pull request #3 from someone/branch"
+    )
+    fixed = repo.commit({"a.py": "def a():\n    return 2\n"}, "Fix the fee (#3)")
+    # Numbers of a fork again: here they were closed long before these commits.
+    late = repo.commit({"a.py": "def a():\n    return 3\n"}, "Fix the tests (#4)")
+    late_merge = repo.commit(
+        {"a.py": "def a():\n    return 4\n"}, "Merge pull request #5 from someone/other"
+    )
+    closed = {"closed_at": "2024-01-02T00:00:00Z"}
+    pages: list[list[dict[str, Any]]] = [
+        [
+            issue(3, "Refunds should keep the fee"),
+            {**issue(4, "An old report"), **closed},
+            {**issue(5, "An old pull request", pull_request=True), **closed},
+        ]
+    ]
+
+    def get(url: str, headers: Mapping[str, str]) -> github.Page:
+        return (pages.pop(0) if pages else []), None
+
+    sandbox.update(repo, "HEAD", "shop", get=get)
+
+    # The merge came from a fork, whose #3 is not this issue; the fix does name it.
+    links = sandbox.rows("SELECT sha, number FROM commit_issues WHERE repo = :repo", "shop")
+    assert links == [(fixed, 3)]
+    shas_here = (merged, fixed, late, late_merge)
+    with sandbox.engine.connect() as connection:
+        rows = store.fetch_commits(connection, sandbox.name("shop"), list(shas_here))
+    assert all(rows[sha]["pr_number"] is None for sha in shas_here)
+    assert all(rows[sha]["pr_title"] is None for sha in shas_here)
+    assert "issue: Refunds should keep the fee" in rows[fixed]["search_text"]
+    assert "Refunds" not in rows[merged]["search_text"]
+    assert "An old" not in rows[late]["search_text"] + rows[late_merge]["search_text"]
+
+
 def test_a_download_that_stops_keeps_what_arrived(repo: RepoBuilder, sandbox: Sandbox) -> None:
     repo.git("remote", "add", "origin", "git@github.com:acme/demo.git")
     three_commits(repo)

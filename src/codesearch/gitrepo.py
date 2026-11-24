@@ -86,8 +86,20 @@ class GitRepo:
         return output.decode("ascii").strip()
 
     def fetch(self) -> None:
-        """Download new commits and tags from the remote the repository was cloned from."""
-        self._git("fetch", "--quiet", "--tags", "origin")
+        """Download new commits and tags from the remote the repository was cloned from.
+
+        A tag that was moved on the remote is moved here too: without ``--force``
+        git refuses, and one moved tag would stop every later update.
+        """
+        self._git("fetch", "--quiet", "--force", "--tags", "origin")
+
+    def follow_default_branch(self) -> bool:
+        """Point ``origin/HEAD`` at the remote's default branch, which may have been renamed."""
+        try:
+            self._git("remote", "set-head", "origin", "--auto")
+        except GitError:
+            return False  # the remote does not say; what is recorded stays
+        return True
 
     def list_files(self, commit: str) -> list[TreeEntry]:
         """Every regular file in ``commit``, sorted by path.
@@ -127,7 +139,7 @@ class GitRepo:
             ],
             capture_output=True,
             check=False,
-            env=_environment(),
+            env=git_environment(),
         )
         if result.returncode not in (0, 1):
             detail = result.stderr.decode("utf-8", errors="replace").strip()
@@ -189,7 +201,7 @@ class GitRepo:
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=_environment(),
+            env=git_environment(),
         )
         stdout = process.stdout
         assert stdout is not None
@@ -208,7 +220,7 @@ class GitRepo:
             ["git", "-C", str(self.path), *args],
             capture_output=True,
             check=False,
-            env=_environment(),
+            env=git_environment(),
         )
         if result.returncode != 0:
             detail = result.stderr.decode("utf-8", errors="replace").strip()
@@ -229,7 +241,7 @@ class BlobReader:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=_environment(),
+            env=git_environment(),
         )
 
     def read(self, blob_sha: str) -> bytes:
@@ -318,9 +330,16 @@ def _log_entry(record: bytes) -> LogEntry:
     return LogEntry(sha.strip(), author, date.strip(), subject.strip(), body.strip(), patch)
 
 
-def _environment() -> dict[str, str]:
+def git_environment() -> dict[str, str]:
+    """The environment git runs in here: it never waits for a person, or for a dead network."""
     return {
         **os.environ,
         "GIT_OPTIONAL_LOCKS": "0",  # reading must never take a lock in the repository
         "GIT_TERMINAL_PROMPT": "0",  # fail instead of waiting for input nobody will type
+        # On Windows the credential manager opens a login window instead, and a server
+        # waits for it forever. Credentials it has stored are still used.
+        "GCM_INTERACTIVE": "never",
+        # A transfer slower than 1 kB/s for five minutes has stalled.
+        "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
+        "GIT_HTTP_LOW_SPEED_TIME": "300",
     }

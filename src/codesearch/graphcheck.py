@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from codesearch.domain import ReferenceKind
-from codesearch.graph import FileFacts, module_of, resolve_references
+from codesearch.graph import FileFacts, import_root, module_of, resolve_references
 
 _UNRESOLVED = "(unresolved)"
 _OUTSIDE = "(outside)"
@@ -55,7 +55,26 @@ def check_against_jedi(
     """
     import jedi
 
-    project = jedi.Project(str(root))
+    packages = {
+        Path(facts.path).parent.as_posix()
+        for facts in files
+        if Path(facts.path).name in ("__init__.py", "__init__.pyi")
+    }
+    # The repository's own code comes first: pytest checked with pytest installed
+    # would otherwise be compared with the installed copy, which is not "in the repository".
+    sources_of = {
+        where[0]
+        for facts in files
+        if (where := import_root(facts.path, packages)) is not None and where[1]
+    }
+    project = jedi.Project(
+        str(root),
+        sys_path=[
+            *(str(root / directory) for directory in sorted(sources_of)),
+            str(root),
+            *jedi.get_default_environment().get_sys_path(),
+        ],
+    )
     scripts: dict[str, jedi.Script] = {}
     by_confidence: dict[str, Counter[str]] = {}
     missed = 0
@@ -76,12 +95,20 @@ def check_against_jedi(
             missed += bool(expected) and expected != [_OUTSIDE]
             continue
         (target_path, qualname), confidence = found
-        ours = f"{module_of(target_path)}.{qualname}"
+        # Jedi may name a module by its path or by what it is imported as.
+        spellings = {f"{module_of(target_path)}.{qualname}"}
+        imported_from = import_root(target_path, packages)
+        if imported_from is not None:
+            short = module_of(target_path[len(imported_from[0]) + 1 :])
+            spellings.add(f"{short}.{qualname}")
         counts = by_confidence.setdefault(confidence, Counter())
         if not expected:
             counts["unchecked"] += 1  # Jedi could not resolve it either way
         elif any(
-            name in (ours, f"{ours}.__init__") or ours == f"{name}.__init__" for name in expected
+            name in spellings
+            or f"{name}.__init__" in spellings
+            or name.removesuffix(".__init__") in spellings
+            for name in expected
         ):
             counts["agree"] += 1
         else:

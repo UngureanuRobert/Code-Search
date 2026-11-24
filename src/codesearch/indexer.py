@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -38,11 +39,14 @@ from codesearch.domain import (
 from codesearch.gitrepo import GitRepo, TreeEntry
 from codesearch.graph import FileFacts, resolve
 from codesearch.languages import detect_language, is_test_path
-from codesearch.lexical import document_vector, tokenize
+from codesearch.lexical import document_vector, rarity, tokenize
 from codesearch.models import Embedder
 
 DENSE = "dense"
 SPARSE = "bm25"
+# The field of a point that says which repository's count it belongs to.
+_TERM_OWNERS: dict[store.TermKind, str] = {"code": "snapshot_id", "history": "repo"}
+_TERM_PAGE = 1000
 
 # Told how a long job is coming along: the stage it is in, how much of it is done
 # and how much there is in all (None when that is not known beforehand).
@@ -130,16 +134,93 @@ def ensure_collection(
                 f"collection {collection!r} holds {existing}-dimensional vectors but the "
                 f"embedding model produces {dimension}; use another collection or recreate it"
             )
+        _leave_rarity_to_the_query(qdrant, collection)
     else:
         qdrant.create_collection(
             collection_name=collection,
             vectors_config={
                 DENSE: models.VectorParams(size=dimension, distance=models.Distance.COSINE)
             },
-            sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
+            sparse_vectors_config={
+                SPARSE: models.SparseVectorParams(modifier=models.Modifier.NONE)
+            },
         )
     for name, schema in filter_fields:
         qdrant.create_payload_index(collection, field_name=name, field_schema=schema)
+
+
+def _leave_rarity_to_the_query(qdrant: QdrantClient, collection: str) -> None:
+    """Stop Qdrant applying IDF over the whole collection; the stored vectors stay as they are."""
+    sparse = qdrant.get_collection(collection).config.params.sparse_vectors or {}
+    if SPARSE in sparse and sparse[SPARSE].modifier == models.Modifier.IDF:
+        qdrant.update_collection(
+            collection,
+            sparse_vectors_config={
+                SPARSE: models.SparseVectorParams(modifier=models.Modifier.NONE)
+            },
+        )
+
+
+def refresh_term_counts(
+    engine: Engine,
+    qdrant: QdrantClient,
+    collection: str,
+    kind: store.TermKind,
+    owner: int | str,
+) -> None:
+    """Count how many documents of one repository hold each term.
+
+    Repositories share a collection, and a word's weight must not depend on
+    which others are indexed. The count is made from the points themselves, so
+    it says exactly what keyword search will find.
+    """
+    _leave_rarity_to_the_query(qdrant, collection)
+    of_owner = models.Filter(
+        must=[models.FieldCondition(key=_TERM_OWNERS[kind], match=models.MatchValue(value=owner))]
+    )
+    counts: Counter[int] = Counter()
+    total = 0
+    offset = None
+    while True:
+        points, offset = qdrant.scroll(
+            collection,
+            scroll_filter=of_owner,
+            limit=_TERM_PAGE,
+            offset=offset,
+            with_payload=False,
+            with_vectors=[SPARSE],
+        )
+        for point in points:
+            vectors = point.vector
+            sparse = vectors.get(SPARSE) if isinstance(vectors, dict) else None
+            if isinstance(sparse, models.SparseVector):
+                counts.update(sparse.indices)
+        total += len(points)
+        if offset is None:
+            break
+    with engine.begin() as connection:
+        store.replace_term_counts(connection, kind, owner, total, counts)
+
+
+def keyword_query(
+    engine: Engine,
+    qdrant: QdrantClient,
+    collection: str,
+    kind: store.TermKind,
+    owner: int | str,
+    terms: Sequence[int],
+) -> models.SparseVector:
+    """The terms of a query, each weighed by how rare it is in this repository."""
+    with engine.connect() as connection:
+        found = store.term_counts(connection, kind, owner, terms)
+    if found is None:  # indexed before repositories counted their own terms
+        refresh_term_counts(engine, qdrant, collection, kind, owner)
+        with engine.connect() as connection:
+            found = store.term_counts(connection, kind, owner, terms)
+    total, counts = found or (0, {})
+    return models.SparseVector(
+        indices=list(terms), values=[rarity(counts.get(term, 0), total) for term in terms]
+    )
 
 
 def index_repository(
@@ -269,6 +350,10 @@ def _index(
     embedded = _upsert_points(  # 4
         rows, snapshot_id, embedder, engine, qdrant, collection, echo, progress
     )
+    if stale is None or stale:
+        # Before the update counts as done: if this is cut short, the files are
+        # still pending and the next run comes back here.
+        refresh_term_counts(engine, qdrant, collection, "code", snapshot_id)
 
     with engine.begin() as connection:  # 5
         store.finish_update(connection, snapshot_id, commit)

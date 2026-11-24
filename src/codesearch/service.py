@@ -226,7 +226,8 @@ class Service:
             clone,
         )
         self._jobs = Jobs(self._context)
-        self._web: dict[tuple[str, str | None], str | None] = {}
+        # By snapshot: a repository removed and added again is another one.
+        self._web: dict[int, str | None] = {}
 
     @property
     def can_answer(self) -> bool:
@@ -302,6 +303,12 @@ class Service:
         stages = Stages()
         hits = self._code_hits(repo, query, mode, limit, stages)
         return [result for _, result in self._with_text(hits, stages)], stages
+
+    def leaves_tests_out(self, repo: str, query: str, mode: Mode) -> bool:
+        """Whether a search in this mode keeps the test files of this repository out."""
+        if mode not in ("hybrid", "rerank"):
+            return False
+        return self._searcher(repo, mode, Stages()).wants_code_only(query)
 
     def ask(
         self,
@@ -455,7 +462,7 @@ class Service:
         """The repository's page on GitHub, from its clone's remote; None if it is not there."""
         if snapshot is None:
             return None
-        key = (snapshot.repo, snapshot.source)
+        key = snapshot.id
         if key not in self._web:
             try:
                 clone = repositories.clone_of(self._context, snapshot)

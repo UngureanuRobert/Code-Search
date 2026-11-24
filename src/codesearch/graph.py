@@ -20,13 +20,18 @@ carries a confidence:
 - ``name``       a guess: the only definition in the repository with that name
 
 Anything else is left unresolved rather than guessed.
+
+A module is imported by a name that need not be its path: ``src/pkg/core.py`` is
+``pkg.core``. And a name may only stand for another definition
+(``call = _maker.call``): a use of it is a use of what it stands for.
 """
 
 from __future__ import annotations
 
+import io
 import re
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -41,6 +46,24 @@ from codesearch.domain import (
 from codesearch.languages import is_test_path
 
 _MAX_HOPS = 6  # re-export chains and class hierarchies longer than this are not followed
+# Directories that hold what is imported, by the packaging conventions of Python.
+_SOURCE_DIRECTORIES = ("src", "lib")
+# What lies under these is not what the rest of the repository imports, even under a `src`.
+_APART = frozenset({"docs", "doc", "example", "examples", "vendor", "vendored", "third_party"})
+# `name = some.definition`, as the first line of a variable records it.
+_ALIAS = re.compile(r"[A-Za-z_]\w*\s*(?::[^=]+)?=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:#.*)?")
+# `name = Something(...)`: an instance, if `Something` turns out to be a class.
+_MADE = re.compile(r"[A-Za-z_]\w*\s*(?::[^=]+)?=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\(")
+_NOT_NAMES = frozenset({"None", "True", "False"})
+# `items.append(x)` on something unknown is nearly always the list method, even if the
+# repository happens to define one `append`. Such a name is no basis for a guess.
+_CONTAINERS = (str, bytes, bytearray, list, tuple, dict, set, frozenset, int, float, memoryview)
+_BUILTIN_METHODS = frozenset(
+    name for kind in _CONTAINERS for name in dir(kind) if not name.startswith("__")
+) | (
+    # `close` and `flush` are also what plenty of a project's own classes define.
+    frozenset(name for name in dir(io.IOBase) if not name.startswith("_")) - {"close", "flush"}
+)
 # The steps of a receiver after its first name: `()`, `(with)`, `.attribute` or `[2]`.
 _STEP = re.compile(r"\((with)?\)|\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]")
 _DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -101,9 +124,51 @@ def module_of(path: str) -> str:
     return ".".join(parts)
 
 
+def import_root(path: str, packages: Collection[str]) -> tuple[str, bool] | None:
+    """The directory ``path`` is imported from, if that is not the top of the repository.
+
+    Returns it with whether the whole repository can import from it. A
+    directory called ``src`` or ``lib`` that is not itself a package is there to
+    be imported from, as the tests of a project next to it do. Any other is the
+    parent of a top-level package: only the code under it is known to have it
+    on its path, or an example called ``flask`` would stand for the real one.
+    """
+    folders = [str(folder) for folder in reversed(PurePosixPath(path).parents)][1:]
+    for name in _SOURCE_DIRECTORIES:
+        named = [folder for folder in folders if _last(folder) == name and folder not in packages]
+        if named:
+            root = named[-1] if name == "src" else named[0]
+            apart = is_test_path(f"{root}/module.py") or not _APART.isdisjoint(root.split("/"))
+            return root, not apart
+    if not folders or folders[-1] not in packages:
+        return None
+    position = len(folders) - 1
+    while position >= 0 and folders[position] in packages:
+        position -= 1
+    return (folders[position], False) if position >= 0 else None
+
+
+def _last(folder: str) -> str:
+    return folder.rpartition("/")[2]
+
+
+def _preferred(current: str | None, other: str) -> str:
+    """Of two files for one module, the one Python runs: a package, then a module, not a stub."""
+    if current is None:
+        return other
+
+    def rank(path: str) -> tuple[bool, bool, str]:
+        return not path.endswith(".pyi"), path.endswith(("/__init__.py", "/__init__.pyi")), path
+
+    return max(current, other, key=rank)
+
+
 @dataclass(slots=True)
 class _Index:
     modules: dict[str, str] = field(default_factory=dict)  # module name -> path
+    # module name, as imported from a directory other than the top -> that directory ->
+    # whether the whole repository can import from it, and the path
+    imported: dict[str, dict[str, tuple[bool, str]]] = field(default_factory=dict)
     symbols: dict[str, dict[str, Symbol]] = field(
         default_factory=dict
     )  # path -> qualname -> symbol
@@ -119,6 +184,21 @@ class _Index:
 
     def has(self, path: str, qualname: str) -> bool:
         return qualname in self.symbols.get(path, {})
+
+    def module(self, name: str, importer: str) -> str | None:
+        """The file that ``import name`` reaches from ``importer``; None if none, or unclear.
+
+        What is next to the importer comes first, then the top of the
+        repository, then a source directory, if only one has that module.
+        """
+        roots = self.imported.get(name, {})
+        around = [root for root in roots if importer.startswith(f"{root}/")]
+        if around:
+            return roots[max(around, key=len)][1]
+        if name in self.modules:
+            return self.modules[name]
+        shared = {path for everywhere, path in roots.values() if everywhere}
+        return shared.pop() if len(shared) == 1 else None
 
 
 def resolve(files: Iterable[FileFacts]) -> list[Edge]:
@@ -139,8 +219,21 @@ def resolve_references(
     """Every reference of a snapshot with what it resolves to: (target, confidence) or None."""
     files = list(files)
     index = _Index()
+    packages = {
+        str(PurePosixPath(facts.path).parent)
+        for facts in files
+        if PurePosixPath(facts.path).name in ("__init__.py", "__init__.pyi")
+    }
     for facts in files:
-        index.modules[module_of(facts.path)] = facts.path
+        name = module_of(facts.path)
+        index.modules[name] = _preferred(index.modules.get(name), facts.path)
+        found_root = import_root(facts.path, packages)
+        if found_root is not None:
+            root, everywhere = found_root
+            short = module_of(facts.path[len(root) + 1 :])
+            roots = index.imported.setdefault(short, {})
+            current = roots[root][1] if root in roots else None
+            roots[root] = (everywhere, _preferred(current, facts.path))
         table: dict[str, Symbol] = {}
         for symbol in facts.symbols:
             table.setdefault(symbol.qualname, symbol)
@@ -160,6 +253,61 @@ def resolve_references(
 
 
 def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[Node, str] | None:
+    """What a name refers to, and how sure that is; for an alias, what it stands for."""
+    found = _resolve_name(index, path, reference)
+    return (_unaliased(index, found[0]), found[1]) if found is not None else None
+
+
+def _unaliased(index: _Index, target: Node) -> Node:
+    """The definition a variable only stands for; anything else as it is."""
+    current = target
+    seen = {target}
+    for _ in range(_MAX_HOPS):
+        symbol = index.symbols.get(current[0], {}).get(current[1])
+        if symbol is None:
+            return target
+        if symbol.kind is not SymbolKind.VARIABLE:
+            return current
+        following = _alias_of(index, current, symbol)
+        if following is None or following in seen:
+            return target
+        seen.add(following)
+        current = following
+    return target
+
+
+def _alias_of(index: _Index, node: Node, symbol: Symbol) -> Node | None:
+    """The next definition a variable assigned from a name stands for, if it can be told."""
+    match = _ALIAS.fullmatch(symbol.signature)
+    if match is None or match.group(1) in _NOT_NAMES:
+        return None
+    value = match.group(1)
+    path = node[0]
+    scope = node[1].rpartition(".")[0] or None
+    head, _, member = value.rpartition(".")
+    if head:
+        # `call = _maker.call`, where `_maker = Maker()`: the method of that class.
+        holder = _resolve_name(index, path, Reference(head, ReferenceKind.CALL, 0, scope))
+        held = index.symbols.get(holder[0][0], {}).get(holder[0][1]) if holder else None
+        if holder is not None and held is not None and held.kind is SymbolKind.VARIABLE:
+            made = _MADE.match(held.signature)
+            if made is None:
+                return None
+            creator = Reference(made.group(1), ReferenceKind.CALL, 0, None)
+            maker = _resolve_name(index, holder[0][0], creator)
+            built = index.symbols.get(maker[0][0], {}).get(maker[0][1]) if maker else None
+            if maker is None or built is None or built.kind is not SymbolKind.CLASS:
+                return None
+            found_member = _find_member(index, maker[0], member, True, _MAX_HOPS)
+            return found_member[0] if found_member is not None else None
+    found = _resolve_name(index, path, Reference(value, ReferenceKind.CALL, 0, scope))
+    if found is None or found[1] == "name" or found[0] == node:
+        return None
+    # `Config.load` with no `load` falls back to `Config`, which is not what it stands for.
+    return found[0] if found[0][1].rpartition(".")[2] == value.rpartition(".")[2] else None
+
+
+def _resolve_name(index: _Index, path: str, reference: Reference) -> tuple[Node, str] | None:
     parts = reference.name.split(".")
     root, rest = parts[0], parts[1:]
 
@@ -188,19 +336,16 @@ def _resolve_reference(index: _Index, path: str, reference: Reference) -> tuple[
 
     bound = _binding(index, path, root, reference.scope)
     if bound is not None:
-        target = _follow(index, bound, rest)
+        target = _follow(index, bound, rest, path)
         return (target, "import") if target is not None else None
 
     if index.has(path, root):
-        qualname = ".".join(parts)
         # `Config.load().x` names nothing; fall back to `Config.load`, then `Config`.
-        while not index.has(path, qualname):
-            qualname = qualname.rpartition(".")[0]
-        return (path, qualname), "local"
+        return _deepest(index, path, parts), "local"
 
     starred = _star_binding(index, path, root, _MAX_HOPS)
     if starred is not None:
-        target = _follow(index, starred, rest)
+        target = _follow(index, starred, rest, path)
         return (target, "import") if target is not None else None
 
     # An attribute of something unknown (`response.read()`): only a unique name is worth a guess.
@@ -384,13 +529,13 @@ def _exactly(index: _Index, path: str, scope: str | None, name: str) -> Node | N
     and nothing is called ``load``, and guesses by name. Either would turn one
     uncertain step into a confident-looking chain.
     """
-    found = _resolve_reference(index, path, Reference(name, ReferenceKind.CALL, 0, scope))
+    found = _resolve_name(index, path, Reference(name, ReferenceKind.CALL, 0, scope))
     if found is None or found[1] == "name":
         return None
     target = found[0]
     # A single name is found whole or not at all; an alias may rename it.
     whole = "." not in name or target[1].rpartition(".")[2] == name.rpartition(".")[2]
-    return target if whole else None
+    return _unaliased(index, target) if whole else None
 
 
 def _results(index: _Index, target: Node, in_with: bool, item: int | None) -> list[Node] | None:
@@ -520,7 +665,26 @@ def _defined_around(index: _Index, path: str, name: str, scope: str | None) -> s
     return None
 
 
+def _deepest(index: _Index, path: str, names: Sequence[str]) -> Node:
+    """The longest run of ``names`` defined in ``path``, whose first name is defined there.
+
+    Where it stops at a class, the next name may be a method the class inherits.
+    """
+    length = len(names)
+    while not index.has(path, ".".join(names[:length])):
+        length -= 1
+    qualname = ".".join(names[:length])
+    symbol = index.symbols[path][qualname]
+    if length < len(names) and symbol.kind is SymbolKind.CLASS:
+        inherited = _find_member(index, (path, qualname), names[length], False, _MAX_HOPS)
+        if inherited is not None:
+            return inherited[0]
+    return path, qualname
+
+
 def _guess_by_name(index: _Index, name: str) -> tuple[Node, str] | None:
+    if name in _BUILTIN_METHODS:
+        return None
     candidates = index.by_name.get(name, [])
     return (candidates[0], "name") if len(candidates) == 1 else None
 
@@ -615,25 +779,24 @@ def _absolute_module(path: str, item: Import) -> str:
     return ".".join([*package, *([item.module] if item.module else [])])
 
 
-def _follow(index: _Index, bound: tuple[str, str | None], rest: Sequence[str]) -> Node | None:
-    """Walk ``rest`` from an imported module or name down to a definition."""
+def _follow(
+    index: _Index, bound: tuple[str, str | None], rest: Sequence[str], importer: str
+) -> Node | None:
+    """Walk ``rest`` from a module or name imported in ``importer`` down to a definition."""
     module, name = bound
     names = [*([name] if name else []), *rest]
     hops = _MAX_HOPS
     while names and hops:
         hops -= 1
         submodule = f"{module}.{names[0]}"
-        if submodule in index.modules:
+        if index.module(submodule, importer) is not None:
             module, names = submodule, names[1:]
             continue
-        path = index.modules.get(module)
+        path = index.module(module, importer)
         if path is None:
             return None  # outside the repository: the standard library or a dependency
-        qualname = ".".join(names)
-        while qualname and not index.has(path, qualname):
-            qualname = qualname.rpartition(".")[0]
-        if qualname:
-            return path, qualname
+        if index.has(path, names[0]):
+            return _deepest(index, path, names)
         # Not defined there; it may be re-exported from somewhere else.
         again = _binding(index, path, names[0], None) or _star_binding(
             index, path, names[0], _MAX_HOPS
@@ -641,6 +804,7 @@ def _follow(index: _Index, bound: tuple[str, str | None], rest: Sequence[str]) -
         if again is None:
             return None
         module, names = again[0], [*([again[1]] if again[1] else []), *names[1:]]
+        importer = path
     return None
 
 
@@ -656,7 +820,7 @@ def _star_binding(index: _Index, path: str, name: str, hops: int) -> tuple[str, 
         if not item.is_star or item.scope is not None:
             continue
         module = _absolute_module(path, item)
-        source = index.modules.get(module)
+        source = index.module(module, path)
         if source is None:
             continue
         if index.has(source, name):

@@ -38,7 +38,7 @@ from codesearch import github, store
 from codesearch.analysis import analyze
 from codesearch.domain import Symbol
 from codesearch.gitrepo import BlobReader, GitError, GitRepo
-from codesearch.indexer import DENSE, SPARSE, Progress, ensure_collection
+from codesearch.indexer import DENSE, SPARSE, Progress, ensure_collection, refresh_term_counts
 from codesearch.languages import MARKDOWN, detect_language
 from codesearch.lexical import document_vector, tokenize
 from codesearch.models import Embedder
@@ -587,7 +587,11 @@ def _index_commits(
         sha, own = commit["sha"], commit["pr_number"]
         # A pull request's text arrives after its commit, and can be edited
         # later, so the text and the links are derived again on every run.
-        prose = f"{commit['subject']}\n{commit['body']}\n{commit['pr_body'] or ''}"
+        # The number of a merge says where it came from, which may be a fork: it mentions nothing.
+        subject = _MERGED.sub("", commit["subject"])
+        if commit["number_from_elsewhere"]:  # nor does `(#3)` on a commit made long after #3
+            subject = _SQUASHED.sub("", subject)
+        prose = f"{subject}\n{commit['body']}\n{commit['pr_body'] or ''}"
         mentioned = [
             number
             for number in mentioned_numbers(prose, repository)
@@ -660,4 +664,6 @@ def _index_commits(
 
     with engine.begin() as connection:
         store.replace_commit_issues(connection, repo_name, links)
+    # On every run, like the texts above: one that stopped may have changed points already.
+    refresh_term_counts(engine, qdrant, collection, "history", repo_name)
     return len(stale), len(missing)

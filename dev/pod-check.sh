@@ -105,7 +105,7 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 expect "the services are healthy" '"status":"ok"' http://127.0.0.1:8000/health
-expect "the web page is served" '<title>codesearch</title>' http://127.0.0.1:8000/
+expect "the web page is served" '<title>Code Search</title>' http://127.0.0.1:8000/
 expect "the repository is listed" "\"name\":\"$NAME\"" http://127.0.0.1:8000/api/info
 post "search by name" '"symbol":"URLSafeSerializer' /api/search \
   "{\"repo\":\"$NAME\",\"query\":\"URLSafeSerializer\",\"mode\":\"symbol\"}"

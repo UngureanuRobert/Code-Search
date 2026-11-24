@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import permutations
 from typing import Any, Literal
@@ -17,7 +17,7 @@ from sqlalchemy import Connection, Engine
 
 from codesearch import store
 from codesearch.graph import Node, Step, call_chains
-from codesearch.indexer import DENSE, SPARSE, searchable_text
+from codesearch.indexer import DENSE, SPARSE, keyword_query, searchable_text
 from codesearch.languages import is_test_path
 from codesearch.lexical import query_vector
 from codesearch.models import Embedder, Reranker
@@ -29,6 +29,21 @@ _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _QUOTED = re.compile(r"`([^`]+)`")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*[A-Za-z0-9_]|[A-Za-z_]")
 _TEST_WORD = re.compile(r"\b(tests?|tested|testing|pytest|unittest|fixtures?|conftest)\b", re.I)
+# In a project about testing those words are its subject. There a question is
+# about its own tests only if it says so in one of these ways.
+_TEST_SUITE = re.compile(
+    r"""
+    \b(?:unit|integration|regression|functional|end[-\ ]to[-\ ]end)[-\ ]tests?\b
+    | \btest[-\ ](?:suites?|files?|modules?|coverage)\b
+    | \b(?:which|what|any|are\ there|is\ there(?:\ a|\ any)?|where\ (?:is|are)(?:\ the)?
+         |find|show(?:\ me)?|list)
+      (?:\ the|\ a|\ all)?\ tests?\ (?:for|of|that|which|checks?|covers?|verify|verifies
+         |exercises?|asserts?)\b
+    | \btested\b
+    | \b(?:tests?|testing)/
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 
 # How many results each mode contributes before fusion, and how many of the
 # fused results the reranker reads. Conventional values, not tuned on the benchmark.
@@ -45,6 +60,9 @@ _MAX_CHAINS = 2
 _KEPT_FOR_SEARCH = 2
 # A name in a question may fit several definitions; more than this and it names nothing.
 _MAX_NAMED = 3
+# A project is about testing when this much of its own code, outside its tests, is named so.
+_TESTING_SHARE = 0.05
+_TESTING_NAMES = 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,14 +121,32 @@ def classify(query: str) -> QueryKind:
     return "mixed" if code_names(stripped) else "text"
 
 
-def about_tests(query: str) -> bool:
-    """Whether a question is about the tests themselves: it says so, or names one."""
-    return bool(_TEST_WORD.search(query)) or any(
-        name.rpartition(".")[2].lower().startswith("test") for name in code_names(query)
+def about_tests(
+    query: str,
+    *,
+    testing_project: bool = False,
+    is_code: Callable[[str], bool] = lambda name: False,
+) -> bool:
+    """Whether a question is about the tests themselves: it says so, or names one.
+
+    In a ``testing_project`` the plain words for tests are what its code is
+    about, so they say nothing. ``is_code`` tells a name that only looks like a
+    test (``TestClient``, ``TestReport``) because it is defined in the code.
+    """
+    if (_TEST_SUITE if testing_project else _TEST_WORD).search(query):
+        return True
+    return any(
+        name.rpartition(".")[2].lower().startswith("test") and not is_code(name)
+        for name in code_names(query)
     )
 
 
-def wants_code_only(query: str) -> bool:
+def wants_code_only(
+    query: str,
+    *,
+    testing_project: bool = False,
+    is_code: Callable[[str], bool] = lambda name: False,
+) -> bool:
     """Whether the combined search leaves test files out for this query.
 
     Someone asking how something works wants the code that does it. The tests
@@ -119,7 +155,9 @@ def wants_code_only(query: str) -> bool:
     They stay in when the question is about tests, and when it is only a
     name: that definition is wanted wherever it lives.
     """
-    return classify(query) != "name" and not about_tests(query)
+    return classify(query) != "name" and not about_tests(
+        query, testing_project=testing_project, is_code=is_code
+    )
 
 
 def fuse(result_lists: Sequence[Sequence[Hit]], k: int = _RRF_K) -> list[Hit]:
@@ -171,6 +209,25 @@ class Searcher:
             must=[in_snapshot],
             must_not=[models.FieldCondition(key="test", match=models.MatchValue(value=True))],
         )
+        self._testing_project: bool | None = None
+
+    def wants_code_only(self, query: str) -> bool:
+        """Whether the combined search leaves test files out of this repository for ``query``."""
+        if classify(query) == "name":
+            return False
+        with self._engine.connect() as connection:
+            if self._testing_project is None:
+                total, about_testing = store.testing_vocabulary(connection, self._snapshot_id)
+                self._testing_project = (
+                    about_testing >= _TESTING_NAMES and about_testing >= _TESTING_SHARE * total
+                )
+            return wants_code_only(
+                query,
+                testing_project=self._testing_project,
+                is_code=lambda name: store.defined_outside_tests(
+                    connection, self._snapshot_id, name
+                ),
+            )
 
     def symbol(self, query: str, limit: int = 10) -> list[Hit]:
         """Definitions whose name is, or resembles, a name in the query."""
@@ -187,10 +244,12 @@ class Searcher:
 
     def keyword(self, query: str, limit: int = 10, *, code_only: bool = False) -> list[Hit]:
         """BM25 over code-aware tokens. ``code_only`` leaves test files out."""
-        indices, values = query_vector(query)
-        if not indices:
+        terms, _ = query_vector(query)
+        if not terms:
             return []
-        vector = models.SparseVector(indices=indices, values=values)
+        vector = keyword_query(
+            self._engine, self._qdrant, self._collection, "code", self._snapshot_id, terms
+        )
         return self._query(vector, SPARSE, limit, code_only)
 
     def semantic(self, query: str, limit: int = 10) -> list[Hit]:
@@ -207,7 +266,7 @@ class Searcher:
         stages = stages or Stages()
         with stages.measure("classify"):
             kind = classify(query)
-            code_only = wants_code_only(query)
+            code_only = self.wants_code_only(query)
         with stages.measure("symbol search"):
             symbol_hits = self.symbol(query, _POOL)
         if kind != "name":
@@ -341,7 +400,7 @@ class Searcher:
 
     def _named(self, connection: Connection, query: str) -> dict[str, list[Node]]:
         """Per name in the query that is exactly the name of a definition: which definitions."""
-        code_only = wants_code_only(query)
+        code_only = self.wants_code_only(query)
         named: dict[str, list[Node]] = {}
         for name in code_names(query):
             rows = store.search_symbols(connection, self._snapshot_id, name, _MAX_NAMED + 1)
@@ -438,10 +497,13 @@ class HistorySearcher:
 
     def keyword(self, query: str, limit: int = 10) -> list[CommitHit]:
         """BM25 over commit messages, pull request text and the names of what changed."""
-        indices, values = query_vector(query, versions=True)
-        if not indices:
+        terms, _ = query_vector(query, versions=True)
+        if not terms:
             return []
-        return self._query(models.SparseVector(indices=indices, values=values), SPARSE, limit)
+        vector = keyword_query(
+            self._engine, self._qdrant, self._collection, "history", self._repo, terms
+        )
+        return self._query(vector, SPARSE, limit)
 
     def semantic(self, query: str, limit: int = 10) -> list[CommitHit]:
         """Nearest commits by embedding."""

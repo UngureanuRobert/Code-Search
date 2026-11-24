@@ -42,7 +42,7 @@ from sqlalchemy.exc import OperationalError
 
 from codesearch import store
 from codesearch.config import Settings
-from codesearch.gitrepo import GitError, GitRepo
+from codesearch.gitrepo import GitError, GitRepo, git_environment
 from codesearch.history import update_history
 from codesearch.indexer import Progress, index_repository
 from codesearch.models import Embedder
@@ -108,6 +108,8 @@ class Job:
     created: float = field(default_factory=time.time)
     started: float | None = None
     finished: float | None = None
+    address: str | None = None
+    """For a repository being added: where it comes from."""
 
     @property
     def active(self) -> bool:
@@ -224,6 +226,7 @@ def update(context: Context, name: str, progress: Progress) -> str:
     if git.remote_url() is not None:
         progress("downloading new commits", 0, None)
         git.fetch()
+        git.follow_default_branch()
         # Where the remote's default branch is now; the local branch stays where it was.
         try:
             rev = git.resolve("refs/remotes/origin/HEAD")
@@ -274,7 +277,18 @@ def remove(context: Context, name: str, progress: Progress) -> str:
                 qdrant.delete(collection, points_selector=models.FilterSelector(filter=of_repo))
         with engine.begin() as connection:
             store.delete_repository(connection, name)
-    path = _source(settings, snapshot)
+            others = store.list_repositories(connection)
+    path = _source(settings, name, snapshot)
+    sharing = [
+        row["name"]
+        for row in others
+        if _same_directory(_recorded(settings, row["name"], row["source"]), path)
+    ]
+    if sharing:
+        return (
+            f"Removed {name}: its index and its history. Its clone stays, because "
+            f"{', '.join(sharing)} is indexed from it too."
+        )
     if path.exists() and _inside(path, settings.repos_dir):
         progress("deleting the clone", 0, None)
         remove_tree(path)
@@ -292,8 +306,8 @@ def known(context: Context, name: str) -> store.Snapshot:
 
 def clone_of(context: Context, snapshot: store.Snapshot) -> Path:
     """Where the repository's clone is: where it was indexed from, or under the repositories."""
-    path = _source(context.settings, snapshot)
-    if not (path / ".git").exists() and not (path / "HEAD").is_file():
+    path = _source(context.settings, snapshot.repo, snapshot)
+    if not _is_repository(path):
         raise RepositoryError(
             f"The clone of {snapshot.repo} is not at {path} any more. Remove the repository "
             "and add it again."
@@ -301,12 +315,29 @@ def clone_of(context: Context, snapshot: store.Snapshot) -> Path:
     return path
 
 
-def _source(settings: Settings, snapshot: store.Snapshot | None) -> Path:
-    # Repositories indexed before the source was recorded were all under repos_dir.
-    if snapshot is not None and snapshot.source:
-        return Path(snapshot.source)
-    name = snapshot.repo if snapshot is not None else ""
+def _source(settings: Settings, name: str, snapshot: store.Snapshot | None) -> Path:
+    return _recorded(settings, name, snapshot.source if snapshot is not None else None)
+
+
+def _recorded(settings: Settings, name: str, source: str | None) -> Path:
+    """Where a repository's files are.
+
+    Where it was indexed from, if that is still there. Otherwise under the
+    repositories directory: that is where a repository indexed before the source
+    was recorded is, and where it still is after the project was moved.
+    """
+    if source and Path(source).exists():
+        return Path(source)
     return settings.repos_dir / name
+
+
+def _is_repository(path: Path) -> bool:
+    """Whether a directory is itself a repository, not just a folder inside one."""
+    return (path / ".git").exists() or (path / "HEAD").is_file()
+
+
+def _same_directory(first: Path, second: Path) -> bool:
+    return first.exists() and second.exists() and first.resolve() == second.resolve()
 
 
 def _index_and_read(context: Context, name: str, path: Path, rev: str, progress: Progress) -> str:
@@ -352,6 +383,8 @@ def _token(settings: Settings) -> str | None:
 
 
 def _is_clone_of(path: Path, url: str) -> bool:
+    if not _is_repository(path):
+        return False
     try:
         remote = GitRepo(path).remote_url()
     except GitError:
@@ -400,11 +433,6 @@ def git_clone(url: str, target: Path, progress: Progress) -> None:
         "protocol.allow=never",
         "-c",
         "protocol.https.allow=always",
-        # A download that has stalled for five minutes is given up.
-        "-c",
-        "http.lowSpeedLimit=1000",
-        "-c",
-        "http.lowSpeedTime=300",
         "clone",
         "--progress",
         "--no-checkout",
@@ -412,13 +440,8 @@ def git_clone(url: str, target: Path, progress: Progress) -> None:
         url,
         str(target),
     ]
-    environment = {
-        **os.environ,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GCM_INTERACTIVE": "never",  # Git Credential Manager: no window asking for a login
-    }
     process = subprocess.Popen(
-        command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=environment
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=git_environment()
     )
     assert process.stderr is not None
     descriptor = process.stderr.fileno()
@@ -469,7 +492,10 @@ class Jobs:
     def add(self, url: str, name: str | None = None) -> Job:
         url, name, target = prepare_add(self._context, url, name)
         return self._submit(
-            "add", name, lambda progress: add(self._context, url, name, target, progress)
+            "add",
+            name,
+            lambda progress: add(self._context, url, name, target, progress),
+            address=url,
         )
 
     def update(self, name: str) -> Job:
@@ -501,18 +527,24 @@ class Jobs:
                 return job
             time.sleep(0.05)
 
-    def _submit(self, kind: Kind, repo: str, work: Callable[[Progress], str]) -> Job:
+    def _submit(
+        self,
+        kind: Kind,
+        repo: str,
+        work: Callable[[Progress], str],
+        address: str | None = None,
+    ) -> Job:
         with self._lock:
             for job in self._jobs.values():
                 if job.repo != repo or not job.active:
                     continue
-                if job.kind == kind:
+                if job.kind == kind and job.address == address:
                     return replace(job)  # asked twice: the same job
                 when = "is under way" if job.state == "running" else "is waiting its turn"
                 raise JobConflictError(
                     f"{repo} is busy: {_DOING[job.kind]} {when}. Try again once it is over."
                 )
-            job = Job(id=uuid.uuid4().hex[:12], kind=kind, repo=repo)
+            job = Job(id=uuid.uuid4().hex[:12], kind=kind, repo=repo, address=address)
             self._jobs[job.id] = job
             self._forget_old()
             self._queue.put((job.id, work))

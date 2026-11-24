@@ -358,11 +358,11 @@ infers types, finds for the same call
 | `self.method` on the enclosing class | 102 | 0 | 100% |
 | on a base class | 28 | 0 | 100% |
 | through what a variable or an attribute holds | 614 | 0 | 100% |
-| by a unique name, a guess | 4 | 8 | 33.3% |
+| by a unique name, a guess | 4 | 3 | 57.1% |
 
-Overall the two agree on 2,056 of the 2,088 calls both resolve (98.5%). Of the
+Overall the two agree on 2,056 of the 2,083 calls both resolve (98.7%). Of the
 calls Jedi resolves to a definition in the repository, the resolver finds
-98.1%. How that number came about:
+98.3%. How that number came about:
 
 1. **35%** at first: names that reach a module through `from x import *` were
    not followed, and httpx builds its whole public interface that way.
@@ -410,9 +410,13 @@ three definitions, because the object may be of three classes; naming one of
 them counts as agreeing.
 
 What it shows about the guesses: nearly all calls that used to be resolved by
-a unique name are now resolved properly, and of the 12 that are left, 8 are
-wrong. The page marks them, and they are the first thing to doubt in an
-impact report. Of the 8 calls still missed, 6 are on a loop variable
+a unique name are now resolved properly, and of the 7 that are left, 3 are
+wrong. There were 12, 8 of them wrong, until a method name that Python's own
+lists, dicts, sets, strings and files also have (`append`, `get`, `read`) was
+no longer guessed: on an object nothing describes, such a call is far more
+often on one of those than on the one class in the repository with that
+method. The page marks the guesses, and they are the first thing to doubt in
+an impact report. Of the 8 calls still missed, 6 are on a loop variable
 (`for child in self.children: child.decode(...)`), which takes the types
 inside a container; the rest are in tests, on a fixture that nothing annotates
 or four calls deep, further than a description is followed.
@@ -728,6 +732,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 13 | Following calls: the calls a question asks about are among the sources of its answer. Answers from a free model on the machine itself, measured against the paid one | done; a larger free model on a GPU not measured |
 | 14 | Ready for use by more than one person: requests wait only for the models, not for each other; answers shown as they are written; failures that pass by themselves retried; faults found in a review fixed | done; see below |
 | 15 | A product name that says what it is (Code Search). Repositories added, updated and removed from the page, with progress; history read by itself on first use; commits shown with their pull requests and issues; search modes named in plain words; examples made from each repository | done |
+| 16 | Every bug found fixed, then the whole application checked end to end, on a second repository (pytest) too | done; see below |
 
 Phase 14 fixed what a review of the whole code found, each with a test:
 
@@ -757,6 +762,56 @@ Phase 14 fixed what a review of the whole code found, each with a test:
   wrong;
 - what a function calls was looked up by reading every edge of the snapshot;
   an index serves it now (migration 0012).
+
+Phase 16 fixed what a second, larger repository (`pytest-dev/pytest`, with
+its code under `src/`) and a hunt for hidden faults turned up, each with a
+test that failed before:
+
+- imports in a `src/` layout (`from _pytest.pathlib import ...`) were not
+  followed: pytest's graph had 7,826 links and has 16,519. Checked against
+  Jedi on pytest, the resolver found 37.3% of the calls and finds
+  93.8%, with a precision of 96.2%
+  ([report](benchmarks/results/graph-pytest.md));
+- a function used through a module-level alias
+  (`checked_call = _maker.checked_call`) had no dependents in Impact;
+- the rule that leaves tests out fired on the word "test", and on pytest
+  nearly every question has it. It now looks at how the question uses the
+  word, and tells a project about testing from its own names;
+- keyword search weighed a word by how rare it was across every indexed
+  repository, so adding one reordered the results of all the others: with
+  pytest added, 74 of the 335 history questions on httpx moved. Each
+  repository now counts its own words (migration 0014), and the httpx results
+  are again exactly those measured with httpx alone;
+- "Merge pull request #1 from someone/branch" and "Fix the tests (#3)" were
+  linked to this repository's #1 and #3, though the numbers were a fork's.
+  They are told apart by date: a merge happens while its pull request is open,
+  and no commit is made for a number after it was closed. On pytest 27 wrong
+  links went, and none of the 1,322 commits of real pull requests changed;
+- managing repositories from the page: removing one deleted a clone that
+  another one used; a tag moved on the remote, or a renamed default branch,
+  stopped every later update; a project moved elsewhere lost track of its
+  clones; a plain folder was taken for a clone; a second address under a name
+  already in use was silently ignored; links to commits could point at the
+  wrong page;
+- another site open in the same browser could call the API, and so could a
+  page reaching 127.0.0.1 through a DNS name of its own (DNS rebinding); both
+  are refused;
+- a remote that asked for a password left Git Credential Manager waiting for
+  a login window nobody saw, and every later job behind it;
+- a job that was running when the server restarted stayed on the page as
+  running; the page now says so and offers Update.
+
+Then the whole application was used end to end. A repository was
+added from the page, searched, asked about, its impact and history looked up,
+updated and removed, after which nothing of it was left in either store. The
+server was stopped half way through a download and half way through reading
+the history, and Update finished the job with both stores in agreement. A
+real push went through a signed webhook to a Celery worker, its messages
+late, twice and out of order, and the index ended at the tip. The page was
+checked at phone width, the guards against other sites with real requests,
+and `dev/from-zero.sh` ran from a clean copy in Docker. After all of it the
+benchmarks of hybrid + rerank are the same on every set, with one question
+better among the bug reports, and 584 tests pass.
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.

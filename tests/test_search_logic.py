@@ -282,6 +282,47 @@ def test_a_question_about_the_code_is_not_about_tests(question: str) -> None:
     assert not about_tests(question)
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "how does pytest find conftest files",
+        "how is a test collected",
+        "what happens when a test fails",
+        "how are fixtures ordered by their scope",
+        "how are temporary directories for tests created",
+        "which tests does --last-failed run",
+    ],
+)
+def test_in_a_project_about_testing_the_word_test_is_just_its_subject(question: str) -> None:
+    assert about_tests(question)  # anywhere else it means the tests of the project
+    assert not about_tests(question, testing_project=True)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "which test checks the scope of a fixture",
+        "what tests cover approx",
+        "is there a test for capsys",
+        "where are the tests for monkeypatch",
+        "how is the junit report tested",
+        "show me the unit tests of the cache",
+        "what is in the test suite of the logging plugin",
+        "what does testing/test_capture.py check",
+        "what does test_capture_is_represented check",
+    ],
+)
+def test_even_there_a_question_can_ask_for_the_tests(question: str) -> None:
+    assert about_tests(question, testing_project=True)
+
+
+def test_a_name_that_only_looks_like_a_test_is_code_if_it_is_defined_in_the_code() -> None:
+    question = "how does TestClient send a request"
+
+    assert about_tests(question)
+    assert not about_tests(question, is_code=lambda name: name == "TestClient")
+
+
 def test_the_models_run_on_a_gpu_only_when_one_can_be_used() -> None:
     assert resolve_device("auto", lambda: True) == "cuda"
     assert resolve_device("auto", lambda: False) == "cpu"

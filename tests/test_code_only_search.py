@@ -145,3 +145,38 @@ def test_an_index_written_before_tests_were_marked_is_searched_whole(
     found = paths(searcher, "how is the sum of the prices in a cart computed")
     assert IMPLEMENTATION in found
     assert found & TESTS
+
+
+def test_a_project_about_testing_answers_from_its_code_though_questions_say_test(
+    sandbox: Sandbox, repo: RepoBuilder
+) -> None:
+    runner = "".join(f"def runtest_step_{n}():\n    return {n}\n\n" for n in range(25))
+    commit = repo.commit(
+        {
+            "tool/runner.py": runner + "def run_a_test_case():\n    return 'ran the test'\n",
+            "tests/test_runner.py": "def test_run_a_test_case():\n    assert True\n",
+        }
+    )
+    sandbox.index(repo, commit, "tool")
+    with sandbox.engine.connect() as connection:
+        snapshot = store.find_snapshot(connection, f"tool-{sandbox.tag}")
+    assert snapshot is not None
+    searcher = Searcher(
+        engine=sandbox.engine,
+        qdrant=sandbox.qdrant,
+        collection=sandbox.collection,
+        snapshot_id=snapshot.id,
+        embedder=sandbox.embedder,
+    )
+
+    assert searcher.wants_code_only("how is a test case run")
+    assert {hit.path for hit in searcher.hybrid("how is a test case run")} == {"tool/runner.py"}
+    assert not searcher.wants_code_only("which test checks the runner")
+    assert "tests/test_runner.py" in {
+        hit.path for hit in searcher.hybrid("which test checks the runner")
+    }
+
+
+def test_an_ordinary_project_still_takes_the_word_test_at_its_word(searcher: Searcher) -> None:
+    assert not searcher.wants_code_only("how is this test set up")
+    assert searcher.wants_code_only("how is the sum computed")

@@ -7,6 +7,7 @@ import { isActive } from "./format";
 export const POLL_BUSY_MS = 1000;
 const POLL_IDLE_MS = 15000;
 const POLL_RETRY_MS = 5000;
+const LOST = "The server was restarted while this was running. Press Update to finish it.";
 
 export interface Jobs {
   /**
@@ -33,6 +34,8 @@ export function useJobs(onOver: (job: Job) => void): Jobs {
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const [wake, setWake] = useState(0);
   const seen = useRef(new Map<string, JobState>());
+  const atWork = useRef(new Map<string, Job>());
+  const lost = useRef<Job[]>([]);
   const told = useRef(onOver);
 
   useEffect(() => {
@@ -46,12 +49,26 @@ export function useJobs(onOver: (job: Job) => void): Jobs {
       let next = POLL_IDLE_MS;
       try {
         const current = await api.jobs(controller.signal);
+        // Asked before a job was started: this list does not know about it yet.
+        if (controller.signal.aborted) return;
+        const listed = new Set(current.map((job) => job.id));
+        for (const [id, job] of atWork.current) {
+          if (listed.has(id)) continue;
+          // The server keeps jobs in memory: this one went with a restart.
+          const gone: Job = { ...job, state: "failed", stage: null, message: LOST };
+          atWork.current.delete(id);
+          seen.current.set(id, "failed");
+          lost.current = [gone, ...lost.current];
+          told.current(gone);
+        }
         for (const job of current) {
           const before = seen.current.get(job.id);
           if (isActive(job) || before !== undefined) seen.current.set(job.id, job.state);
+          if (isActive(job)) atWork.current.set(job.id, job);
+          else atWork.current.delete(job.id);
           if ((before === "queued" || before === "running") && !isActive(job)) told.current(job);
         }
-        setJobs(current.filter((job) => seen.current.has(job.id)));
+        setJobs([...current.filter((job) => seen.current.has(job.id)), ...lost.current]);
         if (current.some(isActive)) next = POLL_BUSY_MS;
       } catch (error) {
         if (isAbort(error) || controller.signal.aborted) return;
@@ -69,6 +86,7 @@ export function useJobs(onOver: (job: Job) => void): Jobs {
   const start = useCallback(async (call: () => Promise<Job>) => {
     const job = await call();
     seen.current.set(job.id, job.state);
+    if (isActive(job)) atWork.current.set(job.id, job);
     setJobs((current) => [job, ...current.filter((other) => other.id !== job.id)]);
     setWake((count) => count + 1); // ask at once, and often while it runs
     return job;

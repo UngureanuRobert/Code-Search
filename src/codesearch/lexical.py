@@ -7,6 +7,7 @@ identifier is indexed whole and also by its parts.
 
 from __future__ import annotations
 
+import math
 import re
 import zlib
 from collections import Counter
@@ -63,8 +64,8 @@ def document_vector(
 ) -> tuple[list[int], list[float]]:
     """BM25 term weights for one document, without the IDF factor.
 
-    Qdrant applies IDF itself at query time (the collection is created with
-    ``Modifier.IDF``), so the rarity of a term always reflects the current index.
+    The rarity of a term comes with the query (see `rarity`), so a document's
+    vector stays a function of that document alone.
     """
     counts = Counter(tokens)
     length = sum(counts.values())
@@ -79,3 +80,12 @@ def document_vector(
 def query_vector(text: str, versions: bool = False) -> tuple[list[int], list[float]]:
     indices = sorted({_index(token) for token in tokenize(text, versions)})
     return indices, [1.0] * len(indices)
+
+
+def rarity(documents: int, total: int) -> float:
+    """The IDF of a term that ``documents`` of ``total`` documents hold.
+
+    Always counted within one repository. Repositories share a collection, and
+    a word common in one says nothing about how telling it is in another.
+    """
+    return math.log((total - documents + 0.5) / (documents + 0.5) + 1)

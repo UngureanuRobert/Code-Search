@@ -64,7 +64,7 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 expect "the services are healthy" '"status":"ok"' "$API/health"
-expect "the web page is served" '<title>codesearch</title>' "$API/"
+expect "the web page is served" '<title>Code Search</title>' "$API/"
 
 step "Index the sample repository (downloads the embedding model the first time)"
 time "${compose[@]}" exec -T api codesearch index "/repos/$NAME" --repo "$NAME"
