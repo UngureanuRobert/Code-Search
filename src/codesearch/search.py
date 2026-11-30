@@ -30,11 +30,14 @@ _QUOTED = re.compile(r"`([^`]+)`")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*[A-Za-z0-9_]|[A-Za-z_]")
 _TEST_WORD = re.compile(r"\b(tests?|tested|testing|pytest|unittest|fixtures?|conftest)\b", re.I)
 # In a project about testing those words are its subject. There a question is
-# about its own tests only if it says so in one of these ways.
+# about its own tests only if it says so in one of these ways. Test files and
+# test modules are what such a project finds and imports, so they name its own
+# tests only as "the test files for" something.
 _TEST_SUITE = re.compile(
     r"""
     \b(?:unit|integration|regression|functional|end[-\ ]to[-\ ]end)[-\ ]tests?\b
-    | \btest[-\ ](?:suites?|files?|modules?|coverage)\b
+    | \btest[-\ ](?:suites?|coverage)\b
+    | \btest[-\ ](?:files?|modules?)\ (?:for|of)\b
     | \b(?:which|what|any|are\ there|is\ there(?:\ a|\ any)?|where\ (?:is|are)(?:\ the)?
          |find|show(?:\ me)?|list)
       (?:\ the|\ a|\ all)?\ tests?\ (?:for|of|that|which|checks?|covers?|verify|verifies

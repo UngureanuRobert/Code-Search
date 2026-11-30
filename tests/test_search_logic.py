@@ -286,6 +286,8 @@ def test_a_question_about_the_code_is_not_about_tests(question: str) -> None:
     "question",
     [
         "how does pytest find conftest files",
+        "how does pytest discover test files",
+        "how are test modules imported",
         "how is a test collected",
         "what happens when a test fails",
         "how are fixtures ordered by their scope",
@@ -308,6 +310,7 @@ def test_in_a_project_about_testing_the_word_test_is_just_its_subject(question: 
         "how is the junit report tested",
         "show me the unit tests of the cache",
         "what is in the test suite of the logging plugin",
+        "where are the test files for monkeypatch",
         "what does testing/test_capture.py check",
         "what does test_capture_is_represented check",
     ],
