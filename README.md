@@ -151,6 +151,8 @@ What has been run, and what has not:
 ## Results so far
 
 All on `encode/httpx` at tag 0.28.1: 89 files, 1,425 symbols, 1,512 chunks.
+[A second repository](#a-second-repository-pytest) repeats the question sets
+that nobody wrote by hand on `pytest-dev/pytest`, four times larger.
 
 ### Search
 
@@ -692,8 +694,60 @@ History search, 72 questions, 11,679 ms per question on average:
   core or all of a small GPU. Nothing else waits for them: a search by name
   answers in its milliseconds while another request is reranking, and a search
   that did have to wait says so in a stage of its own, "wait for models".
-- These are CPU numbers. The models are behind two small interfaces so that
-  they can run on a GPU instead; that has not been done here.
+- These are CPU numbers. On a laptop GPU, an NVIDIA RTX 2050 with 4 GB, the
+  same benchmarks give the same results with reranking, at 2.5 s a question
+  for code instead of 11.3 s, and 3.3 s for history instead of 11.7 to 14.7 s.
+- Two processes that each load the models do not fit in 4 GB of GPU memory
+  at once. Windows then moves part of it to system memory, and reranking
+  becomes many times slower, so long jobs there run one after the other.
+
+### A second repository: pytest
+
+The question sets that nobody wrote by hand were generated again, by the same
+scripts and with no question picked or dropped, for `pytest-dev/pytest` at
+`67b5a463f2d6` (10.0.0.dev0): 288 files, 8,405 symbols, 6,709 chunks and
+17,942 commits, about four times httpx. Nothing was tuned on them, and each
+was measured once, with reranking on the GPU.
+
+Code, 342 questions from bug reports: where is the code a report is about?
+([questions](benchmarks/pytest-issues-code.toml),
+[report](benchmarks/results/pytest-issues-code.md)):
+
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
+|---|---:|---:|---:|---:|
+| symbol | 5.6% | 11.7% | 12.9% | 0.077 |
+| keyword (BM25) | 8.5% | 18.1% | 24.0% | 0.126 |
+| semantic | 12.0% | 26.3% | 32.5% | 0.177 |
+| hybrid (fusion only) | 16.7% | 35.7% | 43.6% | 0.247 |
+| hybrid + rerank | 22.5% | 38.9% | 48.0% | 0.292 |
+
+History, 1,194 questions from issues: which commit fixed this?
+([questions](benchmarks/pytest-history-issues.toml),
+[report](benchmarks/results/history-pytest-issues.md)):
+
+| Mode | Recall@1 | Recall@5 | Recall@10 | MRR |
+|---|---:|---:|---:|---:|
+| keyword (BM25) | 17.1% | 30.9% | 36.2% | 0.228 |
+| semantic | 21.8% | 38.0% | 45.7% | 0.287 |
+| hybrid (fusion only) | 26.4% | 43.6% | 51.3% | 0.342 |
+| hybrid + rerank | 41.5% | 56.3% | 58.5% | 0.477 |
+
+What to keep in mind:
+
+- Each layer adds here too. For code, fusion lifts Recall@1 from 12.0% to
+  16.7% and the reranker to 22.5%; for history, from 21.8% to 26.4% and then
+  41.5%. On pytest's history, fusion is ahead of semantic search alone at
+  every depth, which on httpx it was not.
+- Against httpx's sets of the same kind, the right definition comes first as
+  often (22.5% against 21.0%) and is among the first ten less often (48.0%
+  against 64.2%): there are four times as many places to look. The right
+  commit comes first for 41.5% of pytest's issues, against 50.6% of httpx's.
+- Many of pytest's early issues were moved from Bitbucket and open with
+  "Originally reported by: ...". The generator keeps every issue as written,
+  so those questions start with that line.
+- Questions in plain words have not been written for pytest. A few asked by
+  hand gave mixed results: one about how conftest files are found returned
+  the hook specifications that mention them, not the code that finds them.
 
 ## Design
 
