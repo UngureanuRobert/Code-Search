@@ -36,7 +36,7 @@ constraint-dependencies = ["numpy!=2.5.3"]
 
 # PyTorch comes with sentence-transformers. It is named in two groups, below,
 # so that the build can be chosen: `cpu` is installed unless asked otherwise,
-# `gpu` is for a machine with an NVIDIA GPU (see docs/runpod.md):
+# `gpu` is for a machine with an NVIDIA GPU:
 #
 #   uv sync --no-default-groups --group gpu
 default-groups = ["dev", "cpu"]

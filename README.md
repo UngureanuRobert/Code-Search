@@ -8,8 +8,9 @@ exact and semantic search, and cites `file:line` at a pinned commit.
 > indexing (incremental, driven by a webhook), search, answers with checked
 > citations, impact analysis, history (commits, pull requests, issues) and a
 > web page over all of it, where repositories are added, updated and removed.
-> The numbers below come from one small repository
-> and a laptop CPU, and each section says what they do not show.
+> Most of the numbers below come from one small repository, `httpx`, and a
+> laptop CPU; the larger `pytest` and a laptop GPU were measured later. Each
+> section says what its numbers do not show.
 
 ![The search tab: a question, the time each stage took, and the results](docs/images/search.jpg)
 
@@ -67,9 +68,9 @@ $ ollama pull qwen2.5-coder:3b
 Nothing leaves the machine. If Ollama is not running or does not have the
 model, asking says so at once, with the command that is missing. This was
 tried with the application started from the command line next to Ollama, and
-on a rented GPU ([docs/runpod.md](docs/runpod.md), step 10). It was not tried
-from inside the Docker containers, which would need `CODESEARCH_OLLAMA_URL` to
-point at the machine Ollama runs on.
+with `deploy/runpod/pod.sh answers` in a plain Ubuntu container. It was not
+tried from inside the Docker containers, which would need
+`CODESEARCH_OLLAMA_URL` to point at the machine Ollama runs on.
 
 A paid API can write the answers instead (`CODESEARCH_ANSWER_PROVIDER=anthropic`
 and a key in `.env`). The page says next to the button which of the two it is
@@ -123,16 +124,16 @@ $ codesearch changes Client.send --repo httpx      # the history of one definiti
 ### On a rented GPU
 
 On a laptop CPU the two models are the slow part: indexing httpx took 49
-minutes, and Django would take most of a day. [docs/runpod.md](docs/runpod.md)
-is every step from no account to a large repository indexed and searchable in
-the browser, on a rented GPU. One command installs everything on the machine
-(`deploy/runpod/pod.sh setup`), and it ends with `codesearch device`, which
-says where the models will run and proves the GPU works before any time is
-spent on it.
+minutes, and Django would take most of a day. `deploy/runpod/pod.sh` is for a
+rented GPU machine that has no Docker inside, such as a RunPod pod. Its `setup`
+installs everything and ends with `codesearch device`, which says where the
+models will run and proves the GPU works before any time is spent on it. The
+machine needs NVIDIA driver 580 or newer (CUDA 13.0). The top of the script
+lists its other commands.
 
 What has been run, and what has not:
 
-- `dev/pod-check.sh` follows the guide in a plain Ubuntu container, with the
+- `dev/pod-check.sh` runs that script in a plain Ubuntu container, with the
   CPU build of PyTorch: install, the whole test suite against the services
   the script installed, index, history, a question of each kind, and a
   restart that has to find its data.
@@ -145,8 +146,9 @@ What has been run, and what has not:
   both stores in agreement afterwards, and a search without the reranker in
   150 ms. It also showed that indexing held every vector in memory at once,
   which a small repository hides; vectors are now read back a batch at a time.
-- The models running on a GPU is the one thing not run: the development
-  machine has none.
+- The models have run on a laptop GPU, an NVIDIA RTX 2050 with 4 GB
+  ([timings](#where-the-time-goes)), but the script has not been run on
+  a real pod.
 
 ## Results so far
 
@@ -268,7 +270,7 @@ What to keep in mind:
 ### Answers
 
 `codesearch ask` gives the eight best results to `claude-opus-5-5` and checks
-every citation in the answer against them. The threshold was committed before
+every citation in the answer against them. The threshold was fixed before
 the results were read: at least 90% of answers cite a correct source.
 
 | | Main set | Second set |
@@ -344,7 +346,7 @@ the answer written on the laptop itself by a model served by
 - What is free is the model, not the electricity or the wait: without a GPU
   an answer takes most of a minute, where Claude takes six seconds. A larger
   free model on a rented GPU is set up by one command
-  ([docs/runpod.md](docs/runpod.md), step 10) and was not measured.
+  (`deploy/runpod/pod.sh answers MODEL`) and was not measured.
 
 ### Reference graph
 
@@ -765,12 +767,9 @@ have not been seen before, with no diff and no dependence on commit order.
 
 ## Roadmap
 
-The full plan, with the architecture decisions and a completion criterion for
-each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
-
 | Phase | Scope | State |
 |------:|-------|-------|
-| 0 | Foundation: project, tests, CI, Docker Compose (PostgreSQL, Qdrant, Redis), API skeleton, migrations | done; CI has not run yet |
+| 0 | Foundation: project, tests, CI, Docker Compose (PostgreSQL, Qdrant, Redis), API skeleton, migrations | done |
 | 1 | Ingestion and parsing: git object reader, symbols, imports, references | done |
 | 2 | Chunking and indexing: PostgreSQL schema, chunks with context headers, code-aware tokens, Qdrant (dense + sparse), three search modes | done |
 | 3 | Benchmark: 50-80 questions written for this project, on `encode/httpx`; Recall@K, MRR, exact source hit | done; the questions have had no independent review |
@@ -782,7 +781,7 @@ each phase, is in [docs/PLAN.md](docs/PLAN.md) (in Romanian).
 | 9 | Web page, time per stage, Docker image | done |
 | 10 | Hardening: safe writes to both stores, one indexer per repository, push order, `verify` | done |
 | 11 | Better results: test files left out of the combined search; calls on a variable resolved through what it holds | done |
-| 12 | Running on a rented GPU: device setting, GPU build of PyTorch, an install script for a machine without Docker, a step-by-step guide | done, except on a real GPU |
+| 12 | Running on a rented GPU: device setting, GPU build of PyTorch, an install script for a machine without Docker | done, except on a rented GPU; the models have run on a laptop one |
 | 13 | Following calls: the calls a question asks about are among the sources of its answer. Answers from a free model on the machine itself, measured against the paid one | done; a larger free model on a GPU not measured |
 | 14 | Ready for use by more than one person: requests wait only for the models, not for each other; answers shown as they are written; failures that pass by themselves retried; faults found in a review fixed | done; see below |
 | 15 | A product name that says what it is (Code Search). Repositories added, updated and removed from the page, with progress; history read by itself on first use; commits shown with their pull requests and issues; search modes named in plain words; examples made from each repository | done |
@@ -865,7 +864,7 @@ late, twice and out of order, and the index ended at the tip. The page was
 checked at phone width, the guards against other sites with real requests,
 and `dev/from-zero.sh` ran from a clean copy in Docker. After all of it the
 benchmarks of hybrid + rerank are the same on every set, with one question
-better among the bug reports, and 584 tests pass.
+better among the bug reports, and 587 tests pass.
 
 The benchmark comes before the retrieval improvements on purpose: every later
 change has to show a measured gain over the baseline.
@@ -959,7 +958,7 @@ web/              the page: React and TypeScript, built with Vite
 migrations/       database schema, one hand-written SQL step per change
 benchmarks/       question sets and the reports they produced
 deploy/runpod/    install and run everything on a rented GPU machine that has no Docker
-dev/              a VM that runs Docker, and scripts that follow the README and the GPU guide from zero
+dev/              a VM that runs Docker, and scripts that check the quick start and the GPU installation from zero
 tests/
   invariants.py   properties every chunking must satisfy
 docs/adr/         architecture decision records

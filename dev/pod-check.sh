@@ -116,7 +116,7 @@ post "impact of a definition" '"dependents":[{' /api/impact \
 post "history of a definition" '"commits":[{' /api/changes \
   "{\"repo\":\"$NAME\",\"query\":\"Signer.sign\",\"mode\":\"symbol\"}"
 
-step "Stop everything the way the guide says to before stopping a pod"
+step "Stop everything, as before stopping a pod"
 deploy/runpod/pod.sh stop
 POD
 

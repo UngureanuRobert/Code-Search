@@ -9,8 +9,6 @@
 #   deploy/runpod/pod.sh answers MODEL   answer with a free model served by Ollama
 #                                        ("answers claude": the paid API instead)
 #
-# docs/runpod.md is the guide that goes with this script.
-#
 # A pod is itself a container. It cannot run Docker, it has no service manager,
 # and everything outside /workspace is thrown away when the pod stops. So the
 # three services are installed as ordinary programs and started by this script,
@@ -201,7 +199,7 @@ older than this build of PyTorch needs: it is built for CUDA 13.0, which needs
 driver 580 or newer (the driver version is printed above).
 
 Nothing is wrong with the installation. Terminate this pod and deploy another
-one with the "CUDA 13.0" filter set; see docs/runpod.md.
+one with the "CUDA 13.0" filter set.
 EOF
     exit 1
   fi
