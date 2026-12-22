@@ -750,6 +750,8 @@ What to keep in mind:
 - Questions in plain words have not been written for pytest. A few asked by
   hand gave mixed results: one about how conftest files are found returned
   the hook specifications that mention them, not the code that finds them.
+- Written answers were measured on httpx only, not on pytest. The question sets
+  are in English; questions in other languages were not measured.
 
 ## Design
 
