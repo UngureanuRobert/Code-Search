@@ -10,7 +10,7 @@ based on. A working tree cannot give that guarantee: it changes under the
 indexer, it may hold uncommitted edits, and on Windows git may rewrite line
 endings on checkout, which shifts every byte offset.
 
-The benchmark planned for this project (SWE-bench Lite) also needs many
+A benchmark built from real bug fixes, such as SWE-bench Lite, also needs many
 different commits of the same repository indexed. Checking each one out would
 be slow and would not allow two commits to be indexed at once.
 

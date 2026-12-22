@@ -169,7 +169,7 @@ class Info(BaseModel):
     """False when no API key is set: the page then disables asking."""
     answer_model: str
     answer_local: bool
-    """The model runs on hardware of ours: an answer is free, and takes minutes on a CPU."""
+    """The model runs on local hardware: an answer is free, and takes minutes on a CPU."""
     typical_answer_cost_usd: float
 
 

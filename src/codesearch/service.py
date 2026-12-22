@@ -240,7 +240,7 @@ class Service:
 
     @property
     def answer_local(self) -> bool:
-        """Whether answers come from a model on hardware of ours: free, and slower."""
+        """Whether answers come from a model on local hardware: free, and slower."""
         return self._model.local if self._model else False
 
     @property

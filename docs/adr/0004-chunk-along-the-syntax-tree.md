@@ -88,7 +88,7 @@ of them at the full budget.
 Throughput is about 2.3 MB/s on one core of a laptop CPU (i5-1235U), parsing,
 extraction and chunking together.
 
-## Open: small chunks between definitions
+## Small chunks between definitions
 
 About 8% of all chunks (1,546 of 19,464) are `module` or `part` chunks under
 5% of the budget. They are the lines left between definitions once each
@@ -98,9 +98,10 @@ starts with a method.
 
 They are correct but may hurt retrieval: short documents are favoured by BM25
 length normalisation, and a one-line embedding carries little signal. Options
-are to merge them into a neighbouring definition, to index them lexically but
-not embed them, or to leave them. This will be decided with the retrieval
-benchmark rather than by argument.
+were to merge them into a neighbouring definition, to index them lexically but
+not embed them, or to leave them. They were left as they are. Each chunk's
+searchable text now starts with its file path, which gives even a one-line
+chunk some context; the choice itself has not been measured.
 
 ## Alternatives considered
 

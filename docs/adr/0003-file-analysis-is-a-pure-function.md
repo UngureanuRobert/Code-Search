@@ -42,11 +42,11 @@ produces.
 - Anything that needs the path or other files (module names, resolving
   imports, the reference graph) must live in a separate, per-snapshot step.
 - Forgetting to bump `ANALYZER_VERSION` after a logic change would serve stale
-  results. A test on a fixed input is the planned guard.
+  results. No test catches a forgotten bump; the version is raised by hand.
 
-## Open question
+## The path in the searchable text
 
-The path carries meaning (`auth/middleware.py`) and may help retrieval if it
-is embedded with the chunk. That would make the embedding, though not the
-analysis, depend on the path, and a rename would then re-embed the file.
-Whether it is worth it will be decided by measurement.
+The path carries meaning (`auth/middleware.py`), so it is written at the top
+of each chunk's searchable text (`searchable_text` in `codesearch.indexer`).
+The embedding, though not the analysis, depends on the path, and a renamed
+file is embedded again.

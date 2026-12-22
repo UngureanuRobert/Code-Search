@@ -32,7 +32,7 @@ not as a bundle of every grammar that exists.
 - **One framework for all languages.** Adding a language means a grammar
   package and an extractor.
 - The tree is syntactic only. It knows nothing about types or name binding;
-  resolving a reference to its definition is built on top (planned).
+  resolving a reference to its definition is built on top (`codesearch.graph`).
 - The tree is lower level than `ast`, so an extractor is more code.
 
 ## A defect in tree-sitter 0.26.0

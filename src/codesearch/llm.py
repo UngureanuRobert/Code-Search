@@ -113,7 +113,7 @@ class ChatModel(Protocol):
 
     @property
     def local(self) -> bool:
-        """Whether it runs on hardware of ours, which makes an answer free and slower."""
+        """Whether it runs on local hardware, which makes an answer free and slower."""
         ...
 
     def ask(

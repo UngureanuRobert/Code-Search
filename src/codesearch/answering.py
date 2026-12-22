@@ -101,7 +101,7 @@ class Answer:
     input_tokens: int
     output_tokens: int
     cost: float = 0.0
-    """Dollars this answer cost; nothing for a model that runs on hardware of ours."""
+    """Dollars this answer cost; nothing for a model that runs on local hardware."""
 
 
 def number_sources(hits: Sequence[Hit], texts: Sequence[str]) -> list[Source]:
