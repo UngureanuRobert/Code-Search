@@ -2,7 +2,7 @@
 
 They are skipped when the services are not running, so the rest of the suite
 works on a machine without Docker. Set CODESEARCH_REQUIRE_SERVICES=1 (as CI
-does) to turn a missing service into a failure instead.
+does on Linux) to turn a missing service into a failure instead.
 """
 
 from __future__ import annotations

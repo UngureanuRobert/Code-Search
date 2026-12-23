@@ -35,10 +35,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      # The tests marked `integration` need PostgreSQL, Qdrant and Redis. The
+      # Windows machines cannot run these Linux images, so there they are skipped;
+      # on Linux a missing service is a failure.
+      - name: Start the services
+        if: runner.os == 'Linux'
+        run: |
+          docker compose up --detach --wait
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:6333/readyz
+          echo "CODESEARCH_REQUIRE_SERVICES=1" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
       - run: uv sync --locked
+      - name: Create the database schema
+        if: runner.os == 'Linux'
+        run: uv run alembic upgrade head
       - run: uv run pytest --cov --cov-report=term-missing
 
   web:
