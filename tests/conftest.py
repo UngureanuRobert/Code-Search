@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -77,12 +78,26 @@ def settings_alone(**values: Any) -> Settings:
     return Settings(_env_file=None, **values)  # type: ignore[call-arg]
 
 
-def require_services() -> None:
-    """Skip a test that needs PostgreSQL and Qdrant when they are not running."""
+@lru_cache(maxsize=1)
+def services_answer() -> bool:
+    """Whether PostgreSQL accepts connections, asked once per run.
+
+    Windows takes two seconds to give up on a closed port, which over a hundred
+    skipped tests came to minutes of waiting.
+    """
     url = make_url(get_settings().database_url)
     try:
         socket.create_connection((url.host or "127.0.0.1", url.port or 5432), timeout=2).close()
     except OSError:
-        if os.environ.get("CODESEARCH_REQUIRE_SERVICES"):
-            raise
-        pytest.skip("the services are not running; start them with `docker compose up -d`")
+        return False
+    return True
+
+
+def require_services() -> None:
+    """Skip a test that needs PostgreSQL and Qdrant when they are not running."""
+    if services_answer():
+        return
+    message = "the services are not running; start them with `docker compose up -d`"
+    if os.environ.get("CODESEARCH_REQUIRE_SERVICES"):
+        pytest.fail(message)
+    pytest.skip(message)

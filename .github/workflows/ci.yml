@@ -33,6 +33,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       # The tests marked `integration` need PostgreSQL, Qdrant and Redis. The
@@ -51,7 +52,8 @@ jobs:
       - name: Create the database schema
         if: runner.os == 'Linux'
         run: uv run alembic upgrade head
-      - run: uv run pytest --cov --cov-report=term-missing
+      # A test that hangs for five minutes prints where it is stuck.
+      - run: uv run pytest --cov --cov-report=term-missing --durations=10 -o faulthandler_timeout=300
 
   web:
     runs-on: ubuntu-latest

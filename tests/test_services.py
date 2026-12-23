@@ -7,18 +7,17 @@ does on Linux) to turn a missing service into a failure instead.
 
 from __future__ import annotations
 
-import os
-import socket
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, make_url, text
+from sqlalchemy import create_engine, text
 
 from codesearch.api import create_app
 from codesearch.config import get_settings
+from conftest import require_services
 
 pytestmark = pytest.mark.integration
 
@@ -27,13 +26,7 @@ REPO_ROOT = Path(__file__).parent.parent
 
 @pytest.fixture(scope="module", autouse=True)
 def services() -> None:
-    url = make_url(get_settings().database_url)
-    try:
-        socket.create_connection((url.host or "localhost", url.port or 5432), timeout=2).close()
-    except OSError:
-        if os.environ.get("CODESEARCH_REQUIRE_SERVICES"):
-            raise
-        pytest.skip("the services are not running; start them with `docker compose up -d`")
+    require_services()
 
 
 def test_health_reports_every_real_service_as_ok() -> None:
